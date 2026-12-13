@@ -2,10 +2,17 @@ package io.hensu.server.multinode;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ArrayNode;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.hensu.mcp.relay.RelayProtocol;
 import java.time.Duration;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Random;
+import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 
 /// A tenant's tool relay speaking the journaled pull protocol, following its contract exactly:
 /// publish the catalog, long-poll any node, acknowledge an offer before executing it,
@@ -22,19 +29,16 @@ import java.util.Random;
 /// offer has lapsed – a relay stalled between poll and ack – which the server must refuse,
 /// and the call must still run exactly once under a later offer.
 ///
+/// A tenant may run several relays, each named by its token and publishing its own tools;
+/// every poll lists, as `holding`, the calls this relay is running, and a call the server
+/// answers in `cancel` is stopped before its effect if it has not taken effect yet.
+///
 /// Every request it sends and every call it executes goes into the history with the node
-/// that served it, so the checker can tell which claim issued the call.
+/// that served it and the relay that ran it, so the checker can tell which claim issued
+/// the call and whether its owner ran it (S9).
 final class PullRelay implements AutoCloseable {
 
     private static final ObjectMapper JSON = new ObjectMapper();
-    private static final String VERSION = "fault-test-v1";
-    private static final String CATALOG =
-            "{\"version\":\""
-                    + VERSION
-                    + "\",\"tools\":[{\"name\":\"record\",\"description\":\"Records one workflow"
-                    + " step\",\"inputSchema\":{\"type\":\"object\",\"properties\":{"
-                    + "\"exec\":{\"type\":\"string\"},\"node\":{\"type\":\"string\"}},"
-                    + "\"required\":[\"exec\",\"node\"]}}]}";
     private static final int POLLERS = 2;
     private static final double RESPONSE_LOSS = 0.05;
     private static final double LATE_ACK = 0.03;
@@ -47,22 +51,63 @@ final class PullRelay implements AutoCloseable {
 
     private final Cluster cluster;
     private final String tenant;
+    /// The token's relay claim; null sends none, which the server reads as the default relay.
+    private final String claim;
+    private final String name;
+    private final String version;
+    private final String catalog;
+    private final String instance = UUID.randomUUID().toString();
     private final History history;
     private final Random random;
+    /// Offer tokens of the calls acknowledged and not yet finished or cancelled.
+    private final Set<String> holding = ConcurrentHashMap.newKeySet();
+    /// Offer tokens the server answered in `cancel`.
+    private final Set<String> cancelled = ConcurrentHashMap.newKeySet();
     private volatile boolean closed;
 
-    PullRelay(Cluster cluster, String tenant, History history, long seed) {
+    /// @param relay the relay's name, or null for a token without the claim
+    /// @param tools the tools this relay publishes
+    PullRelay(
+            Cluster cluster,
+            String tenant,
+            String relay,
+            List<String> tools,
+            History history,
+            long seed) {
         this.cluster = cluster;
         this.tenant = tenant;
+        this.claim = relay;
+        this.name = relay == null ? RelayProtocol.DEFAULT_RELAY : relay;
+        this.version = "fault-test-" + name + "-v1";
+        this.catalog = catalog(version, tools);
         this.history = history;
         this.random = new Random(seed);
+    }
+
+    private static String catalog(String version, List<String> tools) {
+        ObjectNode catalog = JSON.createObjectNode().put(RelayProtocol.VERSION, version);
+        ArrayNode descriptors = catalog.putArray(RelayProtocol.TOOLS);
+        for (String tool : tools) {
+            ObjectNode schema =
+                    descriptors
+                            .addObject()
+                            .put("name", tool)
+                            .put("description", "Records one workflow step")
+                            .putObject("inputSchema")
+                            .put("type", "object");
+            schema.putObject("properties")
+                    .<ObjectNode>set("exec", JSON.createObjectNode().put("type", "string"))
+                    .set("node", JSON.createObjectNode().put("type", "string"));
+            schema.putArray("required").add("exec").add("node");
+        }
+        return catalog.toString();
     }
 
     /// Publishes the catalog and starts the pollers in the background.
     void start() {
         publish();
         for (int i = 0; i < POLLERS; i++) {
-            Thread.ofVirtual().name("relay-" + tenant + "-" + i).start(this::loop);
+            Thread.ofVirtual().name("relay-" + tenant + "-" + name + "-" + i).start(this::loop);
         }
     }
 
@@ -70,9 +115,13 @@ final class PullRelay implements AutoCloseable {
         while (!closed) {
             ServerNode node = pick();
             Cluster.Reply reply =
-                    cluster.call(
-                            node, tenant, "PUT", "/mcp/v1/catalog", CATALOG, Duration.ofSeconds(4));
-            history.connect(tenant, node.id, reply.status(), "catalog");
+                    request(
+                            node,
+                            "PUT",
+                            RelayProtocol.CATALOG_PATH,
+                            catalog,
+                            Duration.ofSeconds(4));
+            history.connect(tenant, node.id, reply.status(), "catalog " + name);
             if (reply.status() == 204) {
                 return;
             }
@@ -84,12 +133,11 @@ final class PullRelay implements AutoCloseable {
         while (!closed) {
             ServerNode node = pick();
             Cluster.Reply reply =
-                    cluster.call(
+                    request(
                             node,
-                            tenant,
                             "POST",
-                            "/mcp/v1/poll",
-                            "{\"catalogVersion\":\"" + VERSION + "\",\"max\":4,\"waitMs\":1500}",
+                            RelayProtocol.POLL_PATH,
+                            pollBody(),
                             Duration.ofSeconds(5));
             if (reply.status() == 409) {
                 publish();
@@ -104,7 +152,13 @@ final class PullRelay implements AutoCloseable {
                 continue;
             }
             try {
-                for (JsonNode task : JSON.readTree(reply.body()).path("tasks")) {
+                JsonNode answer = JSON.readTree(reply.body());
+                for (JsonNode token : answer.path(RelayProtocol.CANCEL)) {
+                    if (holding.contains(token.asText()) && cancelled.add(token.asText())) {
+                        history.connect(tenant, node.id, 200, "cancel " + token.asText());
+                    }
+                }
+                for (JsonNode task : answer.path(RelayProtocol.TASKS)) {
                     Thread.ofVirtual().start(() -> handle(node, task));
                 }
             } catch (Exception e) {
@@ -172,7 +226,17 @@ final class PullRelay implements AutoCloseable {
         if (ack != 204) {
             return; // not the current offer: the contract forbids executing it
         }
-        sleep(toolLatencyMillis());
+        holding.add(token);
+        boolean stopped = runUnlessCancelled(token, toolLatencyMillis());
+        holding.remove(token);
+        if (stopped) {
+            // Cancelled before the effect: the call did not run, and nobody reads the answer.
+            history.connect(tenant, null, 0, "cancelled before effect " + key);
+            untilAnswered(
+                    "/mcp/v1/tasks/" + token + "/complete",
+                    "{\"error\":{\"code\":-32800,\"message\":\"cancelled\"}}");
+            return;
+        }
         history.add(
                 new History.Event(
                         History.now(),
@@ -182,10 +246,10 @@ final class PullRelay implements AutoCloseable {
                         execution,
                         token,
                         key,
-                        "record",
+                        task.path("tool").asText(),
                         arguments,
                         0,
-                        null));
+                        name));
         int complete =
                 untilAnswered(
                         "/mcp/v1/tasks/" + token + "/complete",
@@ -207,13 +271,42 @@ final class PullRelay implements AutoCloseable {
                         "complete"));
     }
 
+    /// Runs the call for `millis`, stopping early if the server cancels it.
+    ///
+    /// @return true when cancelled before the call took effect
+    private boolean runUnlessCancelled(String token, long millis) {
+        long end = System.nanoTime() + millis * 1_000_000;
+        while (System.nanoTime() < end) {
+            if (cancelled.contains(token)) {
+                return true;
+            }
+            sleep(Math.clamp((end - System.nanoTime()) / 1_000_000, 1, 50));
+        }
+        return false;
+    }
+
+    private String pollBody() {
+        ObjectNode body =
+                JSON.createObjectNode()
+                        .put(RelayProtocol.CATALOG_VERSION, version)
+                        .put(RelayProtocol.MAX, 4)
+                        .put(RelayProtocol.WAIT_MS, 1500);
+        ArrayNode held = body.putArray(RelayProtocol.HOLDING);
+        holding.stream().filter(t -> !cancelled.contains(t)).forEach(held::add);
+        return body.toString();
+    }
+
+    private Cluster.Reply request(
+            ServerNode node, String method, String path, String body, Duration timeout) {
+        return cluster.relayCall(node, tenant, claim, instance, method, path, body, timeout);
+    }
+
     /// Retries through the load balancer until some node gives a definite answer.
     private int untilAnswered(String path, String body) {
         long backoff = 100;
         while (!closed) {
             ServerNode node = pick();
-            Cluster.Reply reply =
-                    cluster.call(node, tenant, "POST", path, body, Duration.ofSeconds(4));
+            Cluster.Reply reply = request(node, "POST", path, body, Duration.ofSeconds(4));
             if (reply.status() > 0 && reply.status() < 500 && !lose(node, path)) {
                 return reply.status();
             }

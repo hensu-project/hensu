@@ -28,7 +28,7 @@ class CheckpointingListenerTest {
     @BeforeEach
     void setUp() {
         snapshots = new InMemoryWorkflowStateRepository();
-        store = new InMemoryExecutionStore(snapshots, (_, _) -> {});
+        store = new InMemoryExecutionStore(snapshots, _ -> {});
         observed = new ArrayList<>();
     }
 

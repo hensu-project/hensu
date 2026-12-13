@@ -20,7 +20,7 @@ class InMemoryExecutionStoreTest {
     private static final String TENANT = "tenant-1";
 
     private final InMemoryExecutionStore store =
-            new InMemoryExecutionStore(new InMemoryWorkflowStateRepository(), (_, _) -> {});
+            new InMemoryExecutionStore(new InMemoryWorkflowStateRepository(), _ -> {});
 
     @Test
     void findPausedListsExactlyTheExecutionsAResumeWouldAccept() {

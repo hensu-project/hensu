@@ -1,13 +1,17 @@
 --------------------------- MODULE MCJournaledPull ---------------------------
 EXTENDS JournaledPull
-CONSTANTS n1, n2, x1, x2
+CONSTANTS n1, n2, x1, x2, relay1, relay2
 MCNodes == {n1, n2}
+MCRelays == {relay1, relay2}
+MCRelaysOne == {relay1}
 MCExecs == {x1, x2}
 MCExecsOne == {x1}
 \* n2 four ticks ahead. No guard reads it, by design.
 MCSkewAhead == (n1 :> 0) @@ (n2 :> 4)
 \* No guard reads Skew, so the two nodes are interchangeable.
 MCSymmetry == Permutations(MCNodes)
+\* No guard tells two relays apart: each acts only on its own offers.
+MCSymmetryRelays == Permutations(MCNodes) \cup Permutations(MCRelays)
 \* No guard tells two executions apart either; used by the two-execution models.
 MCSymmetryAll == Permutations(MCNodes) \cup Permutations(MCExecs)
 \* Non-vacuity probes: each must be violated, showing the model reaches the
@@ -15,6 +19,8 @@ MCSymmetryAll == Permutations(MCNodes) \cup Permutations(MCExecs)
 Reach_ZombieRun == ~(\E r \in runs : r.e < epoch[r.x])
 Reach_ReofferedIntent == ~(\E o1, o2 \in relayHas : o1.x = o2.x /\ o1.tok # o2.tok)
 Reach_ExecutedAfterClaimChange == ~(\E o \in executed : epoch[o.x] >= 2)
+\* The relay that is not the first executes a call: a second relay is reached.
+Reach_SecondRelayExecutes == ~(\E o \in executed : o.r = relay2)
 Reach_TimeoutOutcome == ~(\E x \in Execs : ist[x] = "done" /\ \E o \in executed : o.x = x /\ o \notin completed)
 \* Two-execution probes: the interference the two-execution models add.
 \* One node's batched renewal covers a live run and a superseded one.

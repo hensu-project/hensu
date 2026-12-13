@@ -41,155 +41,157 @@ public final class JdbcExecutionStore implements ExecutionStore {
     /// is decided by the unique index, so concurrent retries cannot both insert.
     private static final String SQL_START =
             """
-            INSERT INTO runtime.execution_states
-                (tenant_id, execution_id, workflow_id, current_node_id, context, history,
-                 phase, retry_counters, checkpoint_reason, created_at, step,
-                 run_state, claim_epoch, claim_owner, claim_expires_at,
-                 start_key, start_digest)
-            VALUES (?, ?, ?, ?, ?::jsonb, ?::jsonb, ?::jsonb, ?::jsonb, 'checkpoint', ?, ?,
-                    'RUNNING', 1, ?, now() + make_interval(secs => ?), ?, ?)
-            ON CONFLICT (tenant_id, start_key) WHERE start_key IS NOT NULL DO NOTHING
-            RETURNING claim_epoch
-            """;
+                    INSERT INTO runtime.execution_states
+                        (tenant_id, execution_id, workflow_id, current_node_id, context, history,
+                         phase, retry_counters, checkpoint_reason, created_at, step,
+                         run_state, claim_epoch, claim_owner, claim_expires_at,
+                         start_key, start_digest)
+                    VALUES (?, ?, ?, ?, ?::jsonb, ?::jsonb, ?::jsonb, ?::jsonb, 'checkpoint', ?, ?,
+                            'RUNNING', 1, ?, now() + make_interval(secs => ?), ?, ?)
+                    ON CONFLICT (tenant_id, start_key) WHERE start_key IS NOT NULL DO NOTHING
+                    RETURNING claim_epoch
+                    """;
 
     private static final String SQL_START_KEY =
             """
-            SELECT execution_id, start_digest FROM runtime.execution_states
-             WHERE tenant_id = ? AND start_key = ?
-            """;
+                    SELECT execution_id, start_digest FROM runtime.execution_states
+                     WHERE tenant_id = ? AND start_key = ?
+                    """;
 
     private static final String SQL_RESUME =
             """
-            UPDATE runtime.execution_states
-               SET run_state        = 'RUNNING',
-                   claim_epoch      = claim_epoch + 1,
-                   claim_owner      = ?,
-                   claim_expires_at = now() + make_interval(secs => ?)
-             WHERE tenant_id = ? AND execution_id = ? AND run_state = 'PAUSED'
-            RETURNING claim_epoch
-            """;
+                    UPDATE runtime.execution_states
+                       SET run_state        = 'RUNNING',
+                           claim_epoch      = claim_epoch + 1,
+                           claim_owner      = ?,
+                           claim_expires_at = now() + make_interval(secs => ?)
+                     WHERE tenant_id = ? AND execution_id = ? AND run_state = 'PAUSED'
+                    RETURNING claim_epoch
+                    """;
 
     /// Released executions first, then the longest-expired. SKIP LOCKED spreads a
     /// simultaneous sweep across nodes instead of making them queue on the same rows.
     private static final String SQL_PICK_UP =
             """
-            WITH due AS (
-                SELECT tenant_id, execution_id
-                  FROM runtime.execution_states
-                 WHERE run_state = 'RUNNABLE'
-                    OR (run_state = 'RUNNING' AND claim_expires_at <= now())
-                 ORDER BY claim_expires_at NULLS FIRST
-                 LIMIT ?
-                 FOR UPDATE SKIP LOCKED)
-            UPDATE runtime.execution_states e
-               SET run_state        = 'RUNNING',
-                   claim_epoch      = e.claim_epoch + 1,
-                   claim_owner      = ?,
-                   claim_expires_at = now() + make_interval(secs => ?)
-              FROM due
-             WHERE e.tenant_id = due.tenant_id AND e.execution_id = due.execution_id
-            RETURNING e.tenant_id, e.execution_id, e.claim_epoch
-            """;
+                    WITH due AS (
+                        SELECT tenant_id, execution_id
+                          FROM runtime.execution_states
+                         WHERE run_state = 'RUNNABLE'
+                            OR (run_state = 'RUNNING' AND claim_expires_at <= now())
+                         ORDER BY claim_expires_at NULLS FIRST
+                         LIMIT ?
+                         FOR UPDATE SKIP LOCKED)
+                    UPDATE runtime.execution_states e
+                       SET run_state        = 'RUNNING',
+                           claim_epoch      = e.claim_epoch + 1,
+                           claim_owner      = ?,
+                           claim_expires_at = now() + make_interval(secs => ?)
+                      FROM due
+                     WHERE e.tenant_id = due.tenant_id AND e.execution_id = due.execution_id
+                    RETURNING e.tenant_id, e.execution_id, e.claim_epoch
+                    """;
 
     private static final String SQL_RENEW =
             """
-            UPDATE runtime.execution_states e
-               SET claim_expires_at = now() + make_interval(secs => ?)
-              FROM unnest(?::text[], ?::text[], ?::bigint[]) AS c(tenant_id, execution_id, epoch)
-             WHERE e.tenant_id = c.tenant_id
-               AND e.execution_id = c.execution_id
-               AND e.claim_epoch = c.epoch
-               AND e.run_state = 'RUNNING'
-            RETURNING e.tenant_id, e.execution_id, e.claim_epoch
-            """;
+                    UPDATE runtime.execution_states e
+                       SET claim_expires_at = now() + make_interval(secs => ?)
+                      FROM unnest(?::text[], ?::text[], ?::bigint[]) AS c(tenant_id, execution_id, epoch)
+                     WHERE e.tenant_id = c.tenant_id
+                       AND e.execution_id = c.execution_id
+                       AND e.claim_epoch = c.epoch
+                       AND e.run_state = 'RUNNING'
+                    RETURNING e.tenant_id, e.execution_id, e.claim_epoch
+                    """;
 
     /// The checkpoint also renews the claim – it is the best proof of life there is – and
     /// drops the journal of every attempt before this one.
     private static final String SQL_CHECKPOINT =
             """
-            WITH written AS (
-                UPDATE runtime.execution_states
-                   SET current_node_id   = ?,
-                       context           = ?::jsonb,
-                       history           = ?::jsonb,
-                       phase             = ?::jsonb,
-                       retry_counters    = ?::jsonb,
-                       step              = ?,
-                       checkpoint_reason = 'checkpoint',
-                       claim_expires_at  = now() + make_interval(secs => ?)
-                 WHERE tenant_id = ? AND execution_id = ?
-                   AND claim_epoch = ? AND run_state = 'RUNNING'
-                RETURNING tenant_id, execution_id),
-            pruned AS (
-                DELETE FROM runtime.execution_journal j
-                 USING written w
-                 WHERE j.tenant_id = w.tenant_id AND j.execution_id = w.execution_id
-                   AND j.main_step < ?)
-            SELECT count(*) AS written FROM written
-            """;
+                    WITH written AS (
+                        UPDATE runtime.execution_states
+                           SET current_node_id   = ?,
+                               context           = ?::jsonb,
+                               history           = ?::jsonb,
+                               phase             = ?::jsonb,
+                               retry_counters    = ?::jsonb,
+                               step              = ?,
+                               checkpoint_reason = 'checkpoint',
+                               claim_expires_at  = now() + make_interval(secs => ?)
+                         WHERE tenant_id = ? AND execution_id = ?
+                           AND claim_epoch = ? AND run_state = 'RUNNING'
+                        RETURNING tenant_id, execution_id),
+                    pruned AS (
+                        DELETE FROM runtime.execution_journal j
+                         USING written w
+                         WHERE j.tenant_id = w.tenant_id AND j.execution_id = w.execution_id
+                           AND j.main_step < ?)
+                    SELECT count(*) AS written FROM written
+                    """;
 
     /// Pause or finish: the claim ends with the snapshot, the journal goes with it, settled
-    /// calls drop their results, and intents no relay has taken are cancelled so none is
-    /// executed for a finished run. A result is read only by a replay of its own attempt,
-    /// and no attempt is replayed past a settle; `tool_audit` keeps the record.
+    /// calls drop their results, and intents no relay has taken are cancelled. A result is
+    /// read only by a replay of its own attempt, and no attempt is replayed past a settle:
+    /// a resume after review re-enters the paused node's post-pipeline with its cached
+    /// result. An intent no relay has taken has no waiter at a settle either, since every
+    /// call is awaited before its node returns, so a pause cancels it as a finish does.
+    /// `tool_audit` keeps the record.
     private static final String SQL_SETTLE =
             """
-            WITH written AS (
-                UPDATE runtime.execution_states
-                   SET current_node_id   = ?,
-                       context           = ?::jsonb,
-                       history           = ?::jsonb,
-                       phase             = ?::jsonb,
-                       retry_counters    = ?::jsonb,
-                       step              = ?,
-                       checkpoint_reason = ?,
-                       run_state         = ?,
-                       claim_owner       = NULL,
-                       claim_expires_at  = NULL
-                 WHERE tenant_id = ? AND execution_id = ?
-                   AND claim_epoch = ? AND run_state = 'RUNNING'
-                RETURNING tenant_id, execution_id),
-            pruned AS (
-                DELETE FROM runtime.execution_journal j
-                 USING written w
-                 WHERE j.tenant_id = w.tenant_id AND j.execution_id = w.execution_id),
-            cleared AS (
-                UPDATE runtime.tool_intents i
-                   SET outcome = NULL
-                  FROM written w
-                 WHERE i.tenant_id = w.tenant_id AND i.execution_id = w.execution_id
-                   AND i.state = 'DONE' AND i.outcome IS NOT NULL),
-            cancelled AS (
-                UPDATE runtime.tool_intents i
-                   SET state = 'CANCELLED', arguments = NULL, offer_token = NULL,
-                       settled_at = now()
-                  FROM written w
-                 WHERE i.tenant_id = w.tenant_id AND i.execution_id = w.execution_id
-                   AND i.state IN ('PENDING', 'OFFERED')
-                   AND ? = 'DONE')
-            SELECT count(*) AS written FROM written
-            """;
+                    WITH written AS (
+                        UPDATE runtime.execution_states
+                           SET current_node_id   = ?,
+                               context           = ?::jsonb,
+                               history           = ?::jsonb,
+                               phase             = ?::jsonb,
+                               retry_counters    = ?::jsonb,
+                               step              = ?,
+                               checkpoint_reason = ?,
+                               run_state         = ?,
+                               claim_owner       = NULL,
+                               claim_expires_at  = NULL
+                         WHERE tenant_id = ? AND execution_id = ?
+                           AND claim_epoch = ? AND run_state = 'RUNNING'
+                        RETURNING tenant_id, execution_id),
+                    pruned AS (
+                        DELETE FROM runtime.execution_journal j
+                         USING written w
+                         WHERE j.tenant_id = w.tenant_id AND j.execution_id = w.execution_id),
+                    cleared AS (
+                        UPDATE runtime.tool_intents i
+                           SET outcome = NULL
+                          FROM written w
+                         WHERE i.tenant_id = w.tenant_id AND i.execution_id = w.execution_id
+                           AND i.state = 'DONE' AND i.outcome IS NOT NULL),
+                    cancelled AS (
+                        UPDATE runtime.tool_intents i
+                           SET state = 'CANCELLED', arguments = NULL, offer_token = NULL,
+                               settled_at = now()
+                          FROM written w
+                         WHERE i.tenant_id = w.tenant_id AND i.execution_id = w.execution_id
+                           AND i.state IN ('PENDING', 'OFFERED'))
+                    SELECT count(*) AS written FROM written
+                    """;
 
     private static final String SQL_RELEASE =
             """
-            WITH released AS (
-                UPDATE runtime.execution_states
-                   SET run_state = 'RUNNABLE', claim_owner = NULL, claim_expires_at = NULL
-                 WHERE tenant_id = ? AND execution_id = ?
-                   AND claim_epoch = ? AND run_state = 'RUNNING'
-                RETURNING 1)
-            SELECT count(*) AS written FROM released, pg_notify('hensu_runnable', '') AS n
-            """;
+                    WITH released AS (
+                        UPDATE runtime.execution_states
+                           SET run_state = 'RUNNABLE', claim_owner = NULL, claim_expires_at = NULL
+                         WHERE tenant_id = ? AND execution_id = ?
+                           AND claim_epoch = ? AND run_state = 'RUNNING'
+                        RETURNING 1)
+                    SELECT count(*) AS written FROM released, pg_notify('hensu_runnable', '') AS n
+                    """;
 
     // --- reads ------------------------------------------------------------------------
 
     private static final String SQL_SNAPSHOT =
             """
-            SELECT workflow_id, current_node_id, context, retry_counters, history, phase,
-                   checkpoint_reason, created_at, step
-              FROM runtime.execution_states
-             WHERE tenant_id = ? AND execution_id = ?
-            """;
+                    SELECT workflow_id, current_node_id, context, retry_counters, history, phase,
+                           checkpoint_reason, created_at, step
+                      FROM runtime.execution_states
+                     WHERE tenant_id = ? AND execution_id = ?
+                    """;
 
     /// Lists only executions that are safely paused for human review.
     ///
@@ -199,41 +201,41 @@ public final class JdbcExecutionStore implements ExecutionStore {
     /// refuse.
     private static final String SQL_FIND_PAUSED =
             """
-            SELECT execution_id, workflow_id, current_node_id, context, retry_counters, history,
-                   phase, checkpoint_reason, created_at, step
-              FROM runtime.execution_states
-             WHERE tenant_id = ? AND current_node_id IS NOT NULL
-                   AND run_state = 'PAUSED'
-                   AND phase ->> 'type' = 'awaiting_post_processor'
-             ORDER BY created_at
-            """;
+                    SELECT execution_id, workflow_id, current_node_id, context, retry_counters, history,
+                           phase, checkpoint_reason, created_at, step
+                      FROM runtime.execution_states
+                     WHERE tenant_id = ? AND current_node_id IS NOT NULL
+                           AND run_state = 'PAUSED'
+                           AND phase ->> 'type' = 'awaiting_post_processor'
+                     ORDER BY created_at
+                    """;
 
     private static final String SQL_FIND_BY_WORKFLOW_ID =
             """
-            SELECT execution_id, workflow_id, current_node_id, context, retry_counters, history,
-                   phase, checkpoint_reason, created_at, step
-              FROM runtime.execution_states
-             WHERE tenant_id = ? AND workflow_id = ?
-             ORDER BY created_at
-            """;
+                    SELECT execution_id, workflow_id, current_node_id, context, retry_counters, history,
+                           phase, checkpoint_reason, created_at, step
+                      FROM runtime.execution_states
+                     WHERE tenant_id = ? AND workflow_id = ?
+                     ORDER BY created_at
+                    """;
 
     // --- journal ----------------------------------------------------------------------
 
     private static final String CLAIM_FENCE =
             """
-            WITH claim AS (
-                SELECT 1 FROM runtime.execution_states
-                 WHERE tenant_id = ? AND execution_id = ?
-                   AND claim_epoch = ? AND run_state = 'RUNNING'
-                   FOR SHARE)
-            """;
+                    WITH claim AS (
+                        SELECT 1 FROM runtime.execution_states
+                         WHERE tenant_id = ? AND execution_id = ?
+                           AND claim_epoch = ? AND run_state = 'RUNNING'
+                           FOR SHARE)
+                    """;
 
     private static final String SQL_TURN =
             """
-            SELECT payload FROM runtime.execution_journal
-             WHERE tenant_id = ? AND execution_id = ? AND kind = 'turn'
-               AND position = ? AND idx = ?
-            """;
+                    SELECT payload FROM runtime.execution_journal
+                     WHERE tenant_id = ? AND execution_id = ? AND kind = 'turn'
+                       AND position = ? AND idx = ?
+                    """;
 
     private static final String SQL_RECORD_TURN =
             CLAIM_FENCE
@@ -247,10 +249,10 @@ public final class JdbcExecutionStore implements ExecutionStore {
 
     private static final String SQL_FLOW =
             """
-            SELECT payload FROM runtime.execution_journal
-             WHERE tenant_id = ? AND execution_id = ? AND kind = 'flow'
-               AND position = ? AND idx = 0
-            """;
+                    SELECT payload FROM runtime.execution_journal
+                     WHERE tenant_id = ? AND execution_id = ? AND kind = 'flow'
+                       AND position = ? AND idx = 0
+                    """;
 
     private static final String SQL_RECORD_FLOW =
             CLAIM_FENCE
@@ -269,9 +271,9 @@ public final class JdbcExecutionStore implements ExecutionStore {
     private final double ttlSeconds;
 
     /// @param dataSource the connection pool, not null
-    /// @param mapper the server's configured mapper, not null
-    /// @param owner this node's label, recorded on the claims it takes, not null
-    /// @param ttl how long a claim lasts without renewal, not null
+    /// @param mapper     the server's configured mapper, not null
+    /// @param owner      this node's label, recorded on the claims it takes, not null
+    /// @param ttl        how long a claim lasts without renewal, not null
     public JdbcExecutionStore(
             DataSource dataSource, ObjectMapper mapper, String owner, Duration ttl) {
         this.jdbc =
@@ -392,9 +394,9 @@ public final class JdbcExecutionStore implements ExecutionStore {
     public void checkpoint(Claim claim, HensuSnapshot snapshot) {
         long written =
                 fenced(
-                        claim,
-                        () ->
-                                jdbc.queryOne(
+                                claim,
+                                () ->
+                                        jdbc.queryOne(
                                                 SQL_CHECKPOINT,
                                                 ps -> {
                                                     ps.setString(1, snapshot.currentNodeId());
@@ -411,8 +413,8 @@ public final class JdbcExecutionStore implements ExecutionStore {
                                                     ps.setLong(11, snapshot.step());
                                                 },
                                                 rs -> rs.getLong("written"),
-                                                "Failed to checkpoint " + claim)
-                                        .orElse(0L));
+                                                "Failed to checkpoint " + claim))
+                        .orElse(0L);
         requireWritten(claim, written);
     }
 
@@ -429,9 +431,9 @@ public final class JdbcExecutionStore implements ExecutionStore {
     private void settle(Claim claim, HensuSnapshot snapshot, String runState) {
         long written =
                 fenced(
-                        claim,
-                        () ->
-                                jdbc.queryOne(
+                                claim,
+                                () ->
+                                        jdbc.queryOne(
                                                 SQL_SETTLE,
                                                 ps -> {
                                                     ps.setString(1, snapshot.currentNodeId());
@@ -446,11 +448,10 @@ public final class JdbcExecutionStore implements ExecutionStore {
                                                     ps.setString(9, claim.tenantId());
                                                     ps.setString(10, claim.executionId());
                                                     ps.setLong(11, claim.epoch());
-                                                    ps.setString(12, runState);
                                                 },
                                                 rs -> rs.getLong("written"),
-                                                "Failed to settle " + claim)
-                                        .orElse(0L));
+                                                "Failed to settle " + claim))
+                        .orElse(0L);
         requireWritten(claim, written);
     }
 
@@ -458,9 +459,9 @@ public final class JdbcExecutionStore implements ExecutionStore {
     public void release(Claim claim) {
         long written =
                 fenced(
-                        claim,
-                        () ->
-                                jdbc.queryOne(
+                                claim,
+                                () ->
+                                        jdbc.queryOne(
                                                 SQL_RELEASE,
                                                 ps -> {
                                                     ps.setString(1, claim.tenantId());
@@ -468,8 +469,8 @@ public final class JdbcExecutionStore implements ExecutionStore {
                                                     ps.setLong(3, claim.epoch());
                                                 },
                                                 rs -> rs.getLong("written"),
-                                                "Failed to release " + claim)
-                                        .orElse(0L));
+                                                "Failed to release " + claim))
+                        .orElse(0L);
         requireWritten(claim, written);
     }
 
@@ -581,9 +582,9 @@ public final class JdbcExecutionStore implements ExecutionStore {
         String document = rows.document(snapshot);
         boolean written =
                 fenced(
-                        claim,
-                        () ->
-                                jdbc.queryOne(
+                                claim,
+                                () ->
+                                        jdbc.queryOne(
                                                 SQL_RECORD_FLOW,
                                                 ps -> {
                                                     fence(ps, claim);
@@ -594,8 +595,8 @@ public final class JdbcExecutionStore implements ExecutionStore {
                                                     ps.setString(8, document);
                                                 },
                                                 _ -> true,
-                                                "Failed to journal flow checkpoint " + scope)
-                                        .orElse(false));
+                                                "Failed to journal flow checkpoint " + scope))
+                        .isPresent();
         if (!written) {
             throw superseded(claim);
         }

@@ -1,5 +1,6 @@
 package io.hensu.server.multinode;
 
+import io.hensu.mcp.relay.RelayProtocol;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -11,9 +12,10 @@ import java.util.Base64;
 
 /// Mints RS256 bearer tokens the servers accept, with nothing but the JDK.
 ///
-/// The servers verify signature, issuer and expiry, and read the tenant from the
-/// `tenant_id` claim – the same binding a production deployment relies on, so the
-/// test exercises tenant isolation instead of switching authentication off.
+/// The servers verify signature, issuer and expiry, read the tenant from the `tenant_id`
+/// claim, the role from `groups` and a relay's name from `hensu_relay` – the same binding a
+/// production deployment relies on, so the test exercises tenant and relay isolation
+/// instead of switching authentication off.
 final class Jwt {
 
     static final String ISSUER = "https://hensu.io";
@@ -46,8 +48,20 @@ final class Jwt {
         Files.writeString(dir.resolve(PUBLIC_KEY_FILE), pem);
     }
 
-    /// Returns a token for `tenant` valid for six hours.
+    /// Returns an API token for `tenant` valid for six hours.
     String token(String tenant) {
+        return sign(tenant, "hensu-api", null);
+    }
+
+    /// Returns a relay token for `tenant` valid for six hours.
+    ///
+    /// @param relay the relay's name, or null for a token without the claim – the default
+    ///     relay
+    String relayToken(String tenant, String relay) {
+        return sign(tenant, "hensu-relay", relay);
+    }
+
+    private String sign(String tenant, String group, String relay) {
         long now = Instant.now().getEpochSecond();
         String header = encode("{\"alg\":\"RS256\",\"typ\":\"JWT\"}");
         String payload =
@@ -60,7 +74,17 @@ final class Jwt {
                                 + tenant
                                 + "\",\"tenant_id\":\""
                                 + tenant
-                                + "\",\"iat\":"
+                                + "\",\"groups\":[\""
+                                + group
+                                + "\"]"
+                                + (relay == null
+                                        ? ""
+                                        : ",\""
+                                                + RelayProtocol.RELAY_CLAIM
+                                                + "\":\""
+                                                + relay
+                                                + "\"")
+                                + ",\"iat\":"
                                 + (now - 300)
                                 + ",\"exp\":"
                                 + (now + 6 * 3600)

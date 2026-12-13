@@ -1,6 +1,7 @@
 package io.hensu.server.integration;
 
-import static io.restassured.RestAssured.given;
+import static io.hensu.server.integration.RelayRequests.publish;
+import static io.hensu.server.integration.RelayRequests.relay;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import com.fasterxml.jackson.databind.JsonNode;
@@ -79,15 +80,14 @@ class McpToolIntegrationTest extends IntegrationTestBase {
     }
 
     @Test
-    void aRepublishedCatalogReplacesTheToolsAndAStaleVersionIsRefused() throws Exception {
+    void aRollingUpdateOffersTheToolsOfBothVersionsAndAnUnknownVersionIsRefused() throws Exception {
         publish("v1", List.of(TOOL_NAME, "old_tool"));
-        assertThat(toolNames()).containsExactlyInAnyOrder(TOOL_NAME, "old_tool");
-
         publish("v2", List.of(TOOL_NAME, "new_tool"));
 
-        assertThat(toolNames()).containsExactlyInAnyOrder(TOOL_NAME, "new_tool");
-        given().contentType(ContentType.JSON)
-                .body("{\"catalogVersion\":\"v1\",\"waitMs\":0}")
+        // Replicas on v1 and v2 run side by side; both versions stay live until unpolled.
+        assertThat(toolNames()).contains(TOOL_NAME, "old_tool", "new_tool");
+        relay().contentType(ContentType.JSON)
+                .body("{\"catalogVersion\":\"v9\",\"waitMs\":0}")
                 .post("/mcp/v1/poll")
                 .then()
                 .statusCode(409);
@@ -97,9 +97,9 @@ class McpToolIntegrationTest extends IntegrationTestBase {
     void anOfferThatIsNotCurrentIsRefusedSoTheRelayDoesNotExecuteIt() {
         String token = "00000000-0000-0000-0000-000000000000";
 
-        int ack = given().post("/mcp/v1/tasks/" + token + "/ack").statusCode();
+        int ack = relay().post("/mcp/v1/tasks/" + token + "/ack").statusCode();
         int complete =
-                given().contentType(ContentType.JSON)
+                relay().contentType(ContentType.JSON)
                         .body("{\"result\":{\"content\":[]}}")
                         .post("/mcp/v1/tasks/" + token + "/complete")
                         .statusCode();
@@ -145,26 +145,6 @@ class McpToolIntegrationTest extends IntegrationTestBase {
                 .toList();
     }
 
-    private static void publish(String version, List<String> tools) {
-        given().contentType(ContentType.JSON)
-                .body(catalog(version, tools))
-                .put("/mcp/v1/catalog")
-                .then()
-                .statusCode(204);
-    }
-
-    private static String catalog(String version, List<String> tools) {
-        StringBuilder json = new StringBuilder("{\"version\":\"" + version + "\",\"tools\":[");
-        for (int i = 0; i < tools.size(); i++) {
-            json.append(i > 0 ? "," : "")
-                    .append("{\"name\":\"")
-                    .append(tools.get(i))
-                    .append("\",\"description\":\"test\",\"inputSchema\":{\"type\":\"object\",")
-                    .append("\"properties\":{\"path\":{\"type\":\"string\"}}}}");
-        }
-        return json.append("]}").toString();
-    }
-
     /// A relay following the protocol: ack before execute, complete after.
     static final class TestRelay {
         final Queue<JsonNode> executed = new ConcurrentLinkedQueue<>();
@@ -182,7 +162,7 @@ class McpToolIntegrationTest extends IntegrationTestBase {
             while (running.get()) {
                 try {
                     String body =
-                            given().contentType(ContentType.JSON)
+                            relay().contentType(ContentType.JSON)
                                     .body("{\"catalogVersion\":\"" + "v1" + "\",\"waitMs\":200}")
                                     .post("/mcp/v1/poll")
                                     .then()
@@ -191,12 +171,12 @@ class McpToolIntegrationTest extends IntegrationTestBase {
                                     .asString();
                     for (JsonNode task : JSON.readTree(body).path("tasks")) {
                         String token = task.path("token").asText();
-                        int ack = given().post("/mcp/v1/tasks/" + token + "/ack").statusCode();
+                        int ack = relay().post("/mcp/v1/tasks/" + token + "/ack").statusCode();
                         if (ack != 204) {
                             continue;
                         }
                         executed.add(task);
-                        given().contentType(ContentType.JSON)
+                        relay().contentType(ContentType.JSON)
                                 .body(
                                         "{\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"file"
                                                 + " contents\"}]}}")

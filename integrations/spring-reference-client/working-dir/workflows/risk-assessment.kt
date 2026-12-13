@@ -6,18 +6,18 @@
  * ### Execution flow
  *
  * ```
- * +——————————————————————+      tools/list (SSE)     +————————————————————————+
- * │  analyze-application │ ————————————————————————> │  spring-reference-     │
- * │  (LlmPlanner)        │                           │  client (MCP transport)│
- * │                      │  tools/call × 2 (SSE)     │                        │
- * │                      │ ————————————————————————> │  fetch_customer_data   │
- * │                      │ ————————————————————————> │  calculate_risk_score  │
+ * +——————————————————————+    PUT /mcp/v1/catalog    +————————————————————————+
+ * │  analyze-application │ <———————————————————————— │  spring-reference-     │
+ * │  (analyst agent)     │                           │  client (tool relay)   │
+ * │                      │   poll · ack · complete   │                        │
+ * │                      │ <———————————————————————— │  fetch_customer_data   │
+ * │                      │      (2 tool calls)       │  calculate_risk_score  │
  * +——————————————————————+                           +————————————————————————+
  *          │
  *          │ execution.paused (SSE → operator)
  *          V
  * +—————————————————————+
- * │   human reviewer    │  POST /demo/review/{id}  { approved: true/false }
+ * │   human reviewer    │  POST /demo/review/{id}  { correlationId, approved: true/false }
  * +—————————————————————+
  *          │
  *    approved  │  declined

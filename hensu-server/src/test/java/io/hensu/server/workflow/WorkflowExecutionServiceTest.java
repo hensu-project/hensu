@@ -43,7 +43,7 @@ class WorkflowExecutionServiceTest {
     @BeforeEach
     void setUp() {
         snapshots = new InMemoryWorkflowStateRepository();
-        store = new InMemoryExecutionStore(snapshots, (_, _) -> {});
+        store = new InMemoryExecutionStore(snapshots, _ -> {});
         executor = mock(WorkflowExecutor.class);
         Workflow workflow = mock(Workflow.class);
         when(workflow.getId()).thenReturn("wf-1");

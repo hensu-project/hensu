@@ -33,12 +33,18 @@ public class JdbcToolAuditRepository implements ToolAuditRepository {
 
     private static final Logger logger = Logger.getLogger(JdbcToolAuditRepository.class.getName());
 
+    /// The relay is copied from the call's intent – `call_id` is `<executionId>/<call_key>`
+    /// – so the core event needs no relay of its own; a call that never became an intent
+    /// records none.
     private static final String SQL_INSERT =
             """
             INSERT INTO runtime.tool_audit
                 (tenant_id, execution_id, node_id, agent_id, tool_name, status, exit_code,
-                 duration_ms, occurred_at, resolved_argv, arguments, output, call_id)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?::jsonb, ?::jsonb, ?, ?)
+                 duration_ms, occurred_at, resolved_argv, arguments, output, call_id, relay)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?::jsonb, ?::jsonb, ?, ?,
+                    (SELECT i.relay FROM runtime.tool_intents i
+                      WHERE i.tenant_id = ? AND i.execution_id = ?
+                        AND i.execution_id || '/' || i.call_key = ?))
             ON CONFLICT (tenant_id, call_id) WHERE call_id IS NOT NULL DO NOTHING
             """;
 
@@ -94,6 +100,9 @@ public class JdbcToolAuditRepository implements ToolAuditRepository {
                         ps.setString(11, writeJson(entry.arguments()));
                         ps.setString(12, entry.output());
                         ps.setString(13, entry.callId());
+                        ps.setString(14, tenantId);
+                        ps.setString(15, entry.executionId());
+                        ps.setString(16, entry.callId());
                     },
                     "Failed to record tool audit entry: " + entry.toolName());
         } catch (RuntimeException e) {

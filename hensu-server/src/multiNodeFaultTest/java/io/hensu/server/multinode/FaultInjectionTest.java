@@ -86,13 +86,27 @@ class FaultInjectionTest {
             for (String tenant : TENANTS) {
                 cluster.pushWorkflow(tenant);
             }
-            List<PullRelay> relays = new ArrayList<>();
-            for (String tenant : TENANTS) {
-                PullRelay relay =
-                        new PullRelay(cluster, tenant, history, seed * 31 + tenant.hashCode());
-                relays.add(relay);
-                relay.start();
-            }
+            // t1 runs two relays with disjoint tools, one of them the default relay of a
+            // token without a relay claim; t2 runs one named relay publishing both tools.
+            List<PullRelay> relays =
+                    List.of(
+                            new PullRelay(
+                                    cluster, "t1", null, List.of("record"), history, seed * 31 + 1),
+                            new PullRelay(
+                                    cluster,
+                                    "t1",
+                                    "alt",
+                                    List.of("record_alt"),
+                                    history,
+                                    seed * 31 + 2),
+                            new PullRelay(
+                                    cluster,
+                                    "t2",
+                                    "solo",
+                                    List.of("record", "record_alt"),
+                                    history,
+                                    seed * 31 + 3));
+            relays.forEach(PullRelay::start);
             Thread.sleep(2000);
 
             AtomicBoolean active = new AtomicBoolean(true);
@@ -236,7 +250,7 @@ class FaultInjectionTest {
                         "SELECT tenant_id, execution_id, node_id, tool_name, status, output, occurred_at FROM runtime.tool_audit ORDER BY id");
         List<Map<String, Object>> intents =
                 cluster.query(
-                        "SELECT tenant_id, execution_id, call_key, created_epoch, created_at, state, outcome_status FROM runtime.tool_intents");
+                        "SELECT tenant_id, execution_id, call_key, created_epoch, created_at, state, outcome_status, relay FROM runtime.tool_intents");
         return new Checker.Observed(history.events(), audit, finalRows, toolAudit, intents);
     }
 

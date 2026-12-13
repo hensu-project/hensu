@@ -43,7 +43,7 @@ class ExecutionStateServiceTest {
     @BeforeEach
     void setUp() {
         snapshots = new InMemoryWorkflowStateRepository();
-        store = new InMemoryExecutionStore(snapshots, (_, _) -> {});
+        store = new InMemoryExecutionStore(snapshots, _ -> {});
         executor = mock(WorkflowExecutor.class);
         WorkflowRegistryService registry = mock(WorkflowRegistryService.class);
         when(registry.getWorkflow("t1", "wf-1")).thenReturn(mock(Workflow.class));

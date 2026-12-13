@@ -6,7 +6,9 @@
 (* on the epoch, a tool call exists only as an intent committed under the  *)
 (* claim, the relay pulls intents from any node, acknowledges a single-use *)
 (* offer token before executing, and completes through any node. One       *)
-(* tenant, one relay, one intent per node attempt.                         *)
+(* tenant, one intent per node attempt, and named relays: an intent is     *)
+(* routed at insert to the relay whose live catalog publishes its tool, or *)
+(* settles at once when none does, and only that relay is offered it.      *)
 (*                                                                         *)
 (* Node clocks (Skew) are declared to make the point explicit: no guard    *)
 (* below reads them.                                                       *)
@@ -14,7 +16,7 @@
 EXTENDS Integers, Sequences, FiniteSets, TLC
 
 CONSTANTS
-    Nodes, Execs, None,
+    Nodes, Execs, Relays, None,
     TTL,              \* lease period, ticks
     RenewEvery,       \* renewal schedule of a healthy node, ticks
     AckDeadline,      \* an offer not acknowledged within this is withdrawn
@@ -39,8 +41,9 @@ VARIABLES
     ioffExp,     \* [Execs -> Int]: offer expiry
     ideadline,   \* [Execs -> Int]: call deadline once started
     iInsAt,      \* [Execs -> Int]: insert time
+    irelay,      \* [Execs -> Relays \cup {None}]: tool_intents.relay, fixed at insert
     nextTok,
-    offers,      \* poll responses in flight: [x, tok]
+    offers,      \* poll responses in flight: [x, tok, r], r the polling relay
     relayHas,    \* offers the relay received
     relayAck,    \* offers the relay knows it acknowledged
     executed,    \* offers the relay executed
@@ -50,11 +53,11 @@ VARIABLES
     liveSteal    \* ghost: a claim superseded a holder that renewed within TTL
 
 vars == <<now, status, dbOk, lastBeat, rs, epoch, expires, lastRenew, runs, hist, ist, itok,
-          ioffExp, ideadline, iInsAt, nextTok, offers, relayHas, relayAck, executed,
+          ioffExp, ideadline, iInsAt, irelay, nextTok, offers, relayHas, relayAck, executed,
           completed, outcomes, staleInsert, liveSteal>>
 
 claimVars  == <<rs, epoch, expires, lastRenew>>
-intentVars == <<ist, itok, ioffExp, ideadline, iInsAt, nextTok>>
+intentVars == <<ist, itok, ioffExp, ideadline, iInsAt, irelay, nextTok>>
 relayVars  == <<offers, relayHas, relayAck, executed, completed>>
 envVars    == <<now, status, dbOk, lastBeat>>
 ghostVars  == <<hist, outcomes, staleInsert, liveSteal>>
@@ -81,6 +84,7 @@ Init ==
     /\ ioffExp = [x \in Execs |-> NULL]
     /\ ideadline = [x \in Execs |-> NULL]
     /\ iInsAt = [x \in Execs |-> NULL]
+    /\ irelay = [x \in Execs |-> None]
     /\ nextTok = 1
     /\ offers = {}
     /\ relayHas = {}
@@ -166,20 +170,40 @@ Checkpoint(r) ==
     /\ UNCHANGED <<envVars, claimVars, intentVars, relayVars, outcomes, staleInsert, liveSteal>>
 
 \* INSERT ... SELECT ... WHERE claim_epoch = e ON CONFLICT (key) DO NOTHING:
-\* a replay finds the original intent.
-InsertIntent(r) ==
+\* a replay finds the original intent. The same statement records the owner,
+\* the relay whose live catalog publishes the tool; which relay that is, the
+\* catalogs decide, so the model lets it be any of them.
+InsertIntent(r, owner) ==
     /\ r \in runs /\ Db(r.n) /\ r.pc = "intent"
     /\ IF Fenced(r)
          THEN /\ IF ist[r.x] = "none"
                    THEN /\ ist' = [ist EXCEPT ![r.x] = "pending"]
                         /\ iInsAt' = [iInsAt EXCEPT ![r.x] = now]
+                        /\ irelay' = [irelay EXCEPT ![r.x] = owner]
                         /\ staleInsert' = (staleInsert \/ r.e # epoch[r.x])
-                   ELSE UNCHANGED <<ist, iInsAt, staleInsert>>
+                   ELSE UNCHANGED <<ist, iInsAt, irelay, staleInsert>>
               /\ Advance(r, "await")
          ELSE /\ runs' = runs \ {r}
-              /\ UNCHANGED <<ist, iInsAt, staleInsert>>
+              /\ UNCHANGED <<ist, iInsAt, irelay, staleInsert>>
     /\ UNCHANGED <<envVars, claimVars, hist, itok, ioffExp, ideadline, nextTok, relayVars,
                    outcomes, liveSteal>>
+
+\* The same insert when no live catalog publishes the tool: the intent is
+\* inserted already settled UNAVAILABLE, with no owner, and is never offered.
+SubmitUnowned(r) ==
+    /\ r \in runs /\ Db(r.n) /\ r.pc = "intent"
+    /\ IF Fenced(r)
+         THEN /\ IF ist[r.x] = "none"
+                   THEN /\ ist' = [ist EXCEPT ![r.x] = "done"]
+                        /\ iInsAt' = [iInsAt EXCEPT ![r.x] = now]
+                        /\ outcomes' = [outcomes EXCEPT ![r.x] = outcomes[r.x] + 1]
+                        /\ staleInsert' = (staleInsert \/ r.e # epoch[r.x])
+                   ELSE UNCHANGED <<ist, iInsAt, outcomes, staleInsert>>
+              /\ Advance(r, "await")
+         ELSE /\ runs' = runs \ {r}
+              /\ UNCHANGED <<ist, iInsAt, outcomes, staleInsert>>
+    /\ UNCHANGED <<envVars, claimVars, hist, itok, ioffExp, ideadline, irelay, nextTok,
+                   relayVars, liveSteal>>
 
 \* Consumes the committed outcome; reading needs no fence.
 Await(r) ==
@@ -200,7 +224,7 @@ Finish(r) ==
          ELSE UNCHANGED <<rs, hist, ist>>
     /\ runs' = runs \ {r}
     /\ UNCHANGED <<envVars, epoch, expires, lastRenew, itok, ioffExp, ideadline, iInsAt,
-                   nextTok, relayVars, outcomes, staleInsert, liveSteal>>
+                   irelay, nextTok, relayVars, outcomes, staleInsert, liveSteal>>
 
 \* The execution fails for a reason of its own before the call settles.
 Abort(r) ==
@@ -213,7 +237,7 @@ Abort(r) ==
          ELSE UNCHANGED <<rs, hist, ist>>
     /\ runs' = runs \ {r}
     /\ UNCHANGED <<envVars, epoch, expires, lastRenew, itok, ioffExp, ideadline, iInsAt,
-                   nextTok, relayVars, outcomes, staleInsert, liveSteal>>
+                   irelay, nextTok, relayVars, outcomes, staleInsert, liveSteal>>
 
 \* SIGTERM: hand the execution to the cluster.
 Drain(r) ==
@@ -230,35 +254,38 @@ Drain(r) ==
 \* Intent delivery. Node-side steps run on whichever node serves a poll or
 \* a sweep; relay requests reach any healthy node through the LB.
 
-Offer(n, x) ==
+\* A poll of relay rl served by node n. Every relay polls; the relay
+\* predicate of SQL_OFFER (relay = ?) is the guard irelay[x] = rl.
+Offer(n, x, rl) ==
     /\ Db(n) /\ ist[x] = "pending" /\ nextTok <= MaxTokens
+    /\ irelay[x] = rl
     /\ ist' = [ist EXCEPT ![x] = "offered"]
     /\ itok' = [itok EXCEPT ![x] = nextTok]
     /\ ioffExp' = [ioffExp EXCEPT ![x] = now + AckDeadline]
     /\ nextTok' = nextTok + 1
-    /\ offers' = offers \cup {[x |-> x, tok |-> nextTok]}
-    /\ UNCHANGED <<envVars, claimVars, runs, hist, ideadline, iInsAt, relayHas, relayAck,
-                   executed, completed, outcomes, staleInsert, liveSteal>>
+    /\ offers' = offers \cup {[x |-> x, tok |-> nextTok, r |-> rl]}
+    /\ UNCHANGED <<envVars, claimVars, runs, hist, ideadline, iInsAt, irelay, relayHas,
+                   relayAck, executed, completed, outcomes, staleInsert, liveSteal>>
 
 Withdraw(n, x) ==
     /\ Db(n) /\ ist[x] = "offered" /\ now >= ioffExp[x]
     /\ ist' = [ist EXCEPT ![x] = "pending"]
-    /\ UNCHANGED <<envVars, claimVars, runs, hist, itok, ioffExp, ideadline, iInsAt, nextTok,
-                   relayVars, outcomes, staleInsert, liveSteal>>
+    /\ UNCHANGED <<envVars, claimVars, runs, hist, itok, ioffExp, ideadline, iInsAt, irelay,
+                   nextTok, relayVars, outcomes, staleInsert, liveSteal>>
 
 Unavailable(n, x) ==
     /\ Db(n) /\ ist[x] = "pending" /\ now >= iInsAt[x] + DispatchDeadline
     /\ ist' = [ist EXCEPT ![x] = "done"]
     /\ outcomes' = [outcomes EXCEPT ![x] = outcomes[x] + 1]
-    /\ UNCHANGED <<envVars, claimVars, runs, hist, itok, ioffExp, ideadline, iInsAt, nextTok,
-                   relayVars, staleInsert, liveSteal>>
+    /\ UNCHANGED <<envVars, claimVars, runs, hist, itok, ioffExp, ideadline, iInsAt, irelay,
+                   nextTok, relayVars, staleInsert, liveSteal>>
 
 CallTimeout(n, x) ==
     /\ Db(n) /\ ist[x] = "started" /\ now >= ideadline[x]
     /\ ist' = [ist EXCEPT ![x] = "done"]
     /\ outcomes' = [outcomes EXCEPT ![x] = outcomes[x] + 1]
-    /\ UNCHANGED <<envVars, claimVars, runs, hist, itok, ioffExp, ideadline, iInsAt, nextTok,
-                   relayVars, staleInsert, liveSteal>>
+    /\ UNCHANGED <<envVars, claimVars, runs, hist, itok, ioffExp, ideadline, iInsAt, irelay,
+                   nextTok, relayVars, staleInsert, liveSteal>>
 
 DeliverOffer(o) ==
     /\ o \in offers
@@ -273,12 +300,14 @@ LoseOffer(o) ==
     /\ UNCHANGED <<envVars, claimVars, runs, hist, intentVars, relayHas, relayAck, executed,
                    completed, outcomes, staleInsert, liveSteal>>
 
-\* POST /tasks/{token}/ack. Succeeds only for the current, unexpired offer
-\* of the token, or again for the same token once started (a retry after a
-\* lost reply). replied = FALSE models the reply being lost.
+\* POST /tasks/{token}/ack by relay o.r. Succeeds only for the current,
+\* unexpired offer of the token to that relay, or again for the same token
+\* once started (a retry after a lost reply). replied = FALSE models the
+\* reply being lost.
 AckOk(o) ==
-    \/ ist[o.x] = "offered" /\ itok[o.x] = o.tok /\ now < ioffExp[o.x]
-    \/ ist[o.x] = "started" /\ itok[o.x] = o.tok
+    /\ irelay[o.x] = o.r
+    /\ \/ ist[o.x] = "offered" /\ itok[o.x] = o.tok /\ now < ioffExp[o.x]
+       \/ ist[o.x] = "started" /\ itok[o.x] = o.tok
 
 Ack(n, o, replied) ==
     /\ Db(n) /\ o \in relayHas /\ o \notin relayAck
@@ -292,8 +321,8 @@ Ack(n, o, replied) ==
               /\ UNCHANGED relayHas
          ELSE /\ IF replied THEN relayHas' = relayHas \ {o} ELSE UNCHANGED relayHas
               /\ UNCHANGED <<ist, ideadline, relayAck>>
-    /\ UNCHANGED <<envVars, claimVars, runs, hist, itok, ioffExp, iInsAt, nextTok, offers,
-                   executed, completed, outcomes, staleInsert, liveSteal>>
+    /\ UNCHANGED <<envVars, claimVars, runs, hist, itok, ioffExp, iInsAt, irelay, nextTok,
+                   offers, executed, completed, outcomes, staleInsert, liveSteal>>
 
 \* The relay executes only what it acknowledged, once per token.
 RelayExecute(o) ==
@@ -302,26 +331,29 @@ RelayExecute(o) ==
     /\ UNCHANGED <<envVars, claimVars, runs, hist, intentVars, offers, relayHas, relayAck,
                    completed, outcomes, staleInsert, liveSteal>>
 
-\* POST /tasks/{token}/complete through any node: first outcome wins.
+\* POST /tasks/{token}/complete by relay o.r through any node: first outcome
+\* wins.
 Complete(n, o) ==
     /\ Db(n) /\ o \in executed /\ o \notin completed
     /\ completed' = completed \cup {o}
-    /\ IF ist[o.x] = "started" /\ itok[o.x] = o.tok
+    /\ IF ist[o.x] = "started" /\ itok[o.x] = o.tok /\ irelay[o.x] = o.r
          THEN /\ ist' = [ist EXCEPT ![o.x] = "done"]
               /\ outcomes' = [outcomes EXCEPT ![o.x] = outcomes[o.x] + 1]
          ELSE UNCHANGED <<ist, outcomes>>
-    /\ UNCHANGED <<envVars, claimVars, runs, hist, itok, ioffExp, ideadline, iInsAt, nextTok,
-                   offers, relayHas, relayAck, executed, staleInsert, liveSteal>>
+    /\ UNCHANGED <<envVars, claimVars, runs, hist, itok, ioffExp, ideadline, iInsAt, irelay,
+                   nextTok, offers, relayHas, relayAck, executed, staleInsert, liveSteal>>
 
 ----------------------------------------------------------------------------
 Next ==
     \/ Tick
     \/ \E n \in Nodes : Pause(n) \/ Unpause(n) \/ Partition(n) \/ Heal(n) \/ Renew(n)
     \/ \E n \in Nodes, x \in Execs :
-           Start(n, x) \/ Claim(n, x) \/ Offer(n, x) \/ Withdraw(n, x)
+           Start(n, x) \/ Claim(n, x) \/ Withdraw(n, x)
            \/ Unavailable(n, x) \/ CallTimeout(n, x)
-    \/ \E r \in runs : Checkpoint(r) \/ InsertIntent(r) \/ Await(r) \/ Finish(r)
+    \/ \E n \in Nodes, x \in Execs, rl \in Relays : Offer(n, x, rl)
+    \/ \E r \in runs : Checkpoint(r) \/ SubmitUnowned(r) \/ Await(r) \/ Finish(r)
                        \/ Abort(r) \/ Drain(r)
+    \/ \E r \in runs, owner \in Relays : InsertIntent(r, owner)
     \/ \E o \in offers : DeliverOffer(o) \/ LoseOffer(o)
     \/ \E o \in relayHas, n \in Nodes, replied \in BOOLEAN : Ack(n, o, replied)
     \/ \E o \in relayAck : RelayExecute(o)
@@ -336,6 +368,7 @@ TypeOK ==
     /\ now \in 0..MaxTime
     /\ rs \in [Execs -> {"new", "running", "runnable", "done"}]
     /\ ist \in [Execs -> {"none", "pending", "offered", "started", "done", "cancelled"}]
+    /\ irelay \in [Execs -> Relays \cup {None}]
 
 S1_OneRunPerClaim ==
     \A x \in Execs : Cardinality({r \in runs : r.x = x /\ r.e = epoch[x]}) <= 1
@@ -359,4 +392,7 @@ S3_ExecutedWereJournaled == \A o \in executed : ist[o.x] # "none"
 S5_NoLiveSteal == ~liveSteal
 
 S6_OneOutcome == \A x \in Execs : outcomes[x] <= 1
+
+\* S9: an intent is executed only by the relay that owns its tool.
+S9_OwnerOnly == \A o \in executed : o.r = irelay[o.x]
 ================================================================================

@@ -1,5 +1,6 @@
 package io.hensu.server.integration;
 
+import static io.hensu.server.integration.RelayRequests.relay;
 import static io.restassured.RestAssured.given;
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -162,7 +163,7 @@ class InputValidationIntegrationTest {
     @Test
     void relayCompletionShouldRejectEmptyBody() {
         Response response =
-                given().contentType(ContentType.JSON)
+                relay().contentType(ContentType.JSON)
                         .body("")
                         .when()
                         .post("/mcp/v1/tasks/00000000-0000-0000-0000-000000000000/complete");
@@ -174,7 +175,7 @@ class InputValidationIntegrationTest {
     @Test
     void relayCompletionShouldRejectABodyWithNeitherResultNorError() {
         Response response =
-                given().contentType(ContentType.JSON)
+                relay().contentType(ContentType.JSON)
                         .body("{\"value\":1}")
                         .when()
                         .post("/mcp/v1/tasks/00000000-0000-0000-0000-000000000000/complete");
@@ -184,7 +185,7 @@ class InputValidationIntegrationTest {
 
     @Test
     void relayAckShouldRefuseAMalformedTokenAsNotOffered() {
-        Response response = given().when().post("/mcp/v1/tasks/x%3B+DROP+TABLE/ack");
+        Response response = relay().when().post("/mcp/v1/tasks/x%3B+DROP+TABLE/ack");
 
         assertThat(response.statusCode()).isEqualTo(409);
     }
@@ -192,7 +193,7 @@ class InputValidationIntegrationTest {
     @Test
     void relayCatalogShouldRejectAMissingVersion() {
         Response response =
-                given().contentType(ContentType.JSON)
+                relay().contentType(ContentType.JSON)
                         .body("{\"tools\":[]}")
                         .when()
                         .put("/mcp/v1/catalog");
@@ -205,8 +206,8 @@ class InputValidationIntegrationTest {
     @Test
     void relayPollShouldRejectAnOversizedBody() {
         Response response =
-                given().contentType(ContentType.JSON)
-                        .body("{\"catalogVersion\":\"" + "v".repeat(5000) + "\"}")
+                relay().contentType(ContentType.JSON)
+                        .body("{\"catalogVersion\":\"" + "v".repeat(70_000) + "\"}")
                         .when()
                         .post("/mcp/v1/poll");
 
@@ -217,7 +218,7 @@ class InputValidationIntegrationTest {
     @Test
     void relayPollShouldRejectMalformedJson() {
         Response response =
-                given().contentType(ContentType.JSON).body("{not json").when().post("/mcp/v1/poll");
+                relay().contentType(ContentType.JSON).body("{not json").when().post("/mcp/v1/poll");
 
         assertThat(response.statusCode()).isEqualTo(400);
     }

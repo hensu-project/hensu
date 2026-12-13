@@ -449,6 +449,7 @@ hensu-server/
 │   │   ├── McpToolProvider.java           # Records a call as an intent and awaits its outcome
 │   │   ├── ToolIntents.java               # Intent state machine: submit, offer, ack, complete, expire
 │   │   ├── McpCatalogs.java               # Published relay catalogs, cached by content
+│   │   ├── RelayDispatch.java             # Answers a relay's long poll: offers and cancellations
 │   │   └── ClusterSignals.java            # Wake-ups for waiting polls and calls
 │   ├── security/                          # JWT + tenant resolution + error mapping
 │   │   ├── GlobalExceptionMapper.java     # Global @Provider — normalizes errors to JSON

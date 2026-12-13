@@ -37,8 +37,7 @@ public final class InMemoryExecutionStore implements ExecutionStore {
     public interface SettleListener {
 
         /// @param claim the claim the execution settled under, not null
-        /// @param finished true when it finished, false when it paused
-        void settled(Claim claim, boolean finished);
+        void settled(Claim claim);
     }
 
     private enum RunState {
@@ -154,13 +153,13 @@ public final class InMemoryExecutionStore implements ExecutionStore {
     @Override
     public void pause(Claim claim, HensuSnapshot snapshot) {
         settle(claim, snapshot, RunState.PAUSED);
-        onSettled.settled(claim, false);
+        onSettled.settled(claim);
     }
 
     @Override
     public void finish(Claim claim, HensuSnapshot snapshot) {
         settle(claim, snapshot, RunState.DONE);
-        onSettled.settled(claim, true);
+        onSettled.settled(claim);
     }
 
     private synchronized void settle(Claim claim, HensuSnapshot snapshot, RunState state) {
@@ -238,6 +237,17 @@ public final class InMemoryExecutionStore implements ExecutionStore {
     /// @return whether writes under it would commit
     public synchronized boolean holdsClaim(Claim claim) {
         return holds(claim);
+    }
+
+    /// Answers whether an execution is running or waiting to be recovered – the states in
+    /// which its tool calls are still wanted.
+    ///
+    /// @param tenantId the tenant, not null
+    /// @param executionId the execution, not null
+    /// @return true when `RUNNING` or `RUNNABLE`
+    public synchronized boolean isLive(String tenantId, String executionId) {
+        RunState state = stateOf(tenantId, executionId);
+        return state == RunState.RUNNING || state == RunState.RUNNABLE;
     }
 
     private RunState stateOf(String tenantId, String executionId) {

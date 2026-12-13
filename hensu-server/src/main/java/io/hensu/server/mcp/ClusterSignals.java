@@ -8,6 +8,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 
@@ -26,6 +27,9 @@ import java.util.concurrent.TimeoutException;
 ///     before it, and later waiters start a new generation.
 @ApplicationScoped
 public class ClusterSignals {
+
+    /// How widely a resync spreads the wake-ups it delivers.
+    static final long RESYNC_SPREAD_MILLIS = 500;
 
     private final Map<Long, CompletableFuture<Void>> outcomes = new ConcurrentHashMap<>();
     private final Map<String, CompletableFuture<Void>> intents = new ConcurrentHashMap<>();
@@ -57,9 +61,10 @@ public class ClusterSignals {
         return new Waiter(outcomes.computeIfAbsent(intentId, _ -> new CompletableFuture<>()));
     }
 
-    /// Registers for new intents of a tenant.
-    public Waiter intentWaiter(String tenantId) {
-        return new Waiter(intents.computeIfAbsent(tenantId, _ -> new CompletableFuture<>()));
+    /// Registers for new intents of a tenant's relay.
+    public Waiter intentWaiter(String tenantId, String relay) {
+        return new Waiter(
+                intents.computeIfAbsent(relayKey(tenantId, relay), _ -> new CompletableFuture<>()));
     }
 
     /// An intent settled.
@@ -70,12 +75,30 @@ public class ClusterSignals {
         }
     }
 
-    /// A tenant has an intent waiting to be offered.
-    public void intent(String tenantId) {
-        CompletableFuture<Void> signal = intents.remove(tenantId);
+    /// A tenant's relay has an intent waiting to be offered.
+    public void intent(String tenantId, String relay) {
+        intent(relayKey(tenantId, relay));
+    }
+
+    /// A relay has an intent waiting to be offered, named as the `hensu_intent`
+    /// notification names it: `tenant/relay`.
+    ///
+    /// @param key the tenant and relay joined by `/`, not null
+    public void intent(String key) {
+        CompletableFuture<Void> signal = intents.remove(key);
         if (signal != null) {
             signal.complete(null);
         }
+    }
+
+    /// Joins a tenant and a relay as the `hensu_intent` payload does. A relay name never
+    /// contains `/`, so the key is unambiguous whatever the tenant id holds.
+    ///
+    /// @param tenantId the tenant, not null
+    /// @param relay the relay, not null
+    /// @return `tenantId/relay`, never null
+    public static String relayKey(String tenantId, String relay) {
+        return tenantId + "/" + relay;
     }
 
     /// An execution was released and can be picked up.
@@ -89,9 +112,26 @@ public class ClusterSignals {
     }
 
     /// Wakes every waiter: signals may have been lost, so everyone re-reads.
+    ///
+    /// Each waiter wakes at its own moment within 500 ms, so the re-reads of every run and
+    /// poll on the node do not all ask the connection pool at once; a read that cannot get a
+    /// connection in time would end its run as preempted. A signal that arrives in the
+    /// meantime still wakes its waiters at once.
     public void resync() {
-        outcomes.keySet().forEach(this::outcome);
-        intents.keySet().forEach(this::intent);
+        outcomes.forEach((id, signal) -> later(() -> wake(outcomes, id, signal)));
+        intents.forEach((key, signal) -> later(() -> wake(intents, key, signal)));
         runnable();
+    }
+
+    /// Ends one generation, unless a signal ended it first and a later one began.
+    private static <K> void wake(
+            Map<K, CompletableFuture<Void>> waiters, K key, CompletableFuture<Void> signal) {
+        waiters.remove(key, signal);
+        signal.complete(null);
+    }
+
+    private static void later(Runnable wake) {
+        long delay = ThreadLocalRandom.current().nextLong(RESYNC_SPREAD_MILLIS);
+        CompletableFuture.delayedExecutor(delay, TimeUnit.MILLISECONDS).execute(wake);
     }
 }
