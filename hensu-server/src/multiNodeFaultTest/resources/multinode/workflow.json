@@ -7,7 +7,7 @@
       "id" : "worker",
       "role" : "worker",
       "model" : "stub",
-      "tools" : [ "record" ]
+      "tools" : [ "record", "record_alt" ]
     }
   },
   "nodes" : {

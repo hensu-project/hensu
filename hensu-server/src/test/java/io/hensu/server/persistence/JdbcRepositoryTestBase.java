@@ -1,6 +1,7 @@
 package io.hensu.server.persistence;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ArrayNode;
 import io.hensu.core.agent.AgentConfig;
 import io.hensu.core.execution.result.ExitStatus;
 import io.hensu.core.workflow.Workflow;
@@ -9,9 +10,11 @@ import io.hensu.core.workflow.node.Node;
 import io.hensu.core.workflow.node.StandardNode;
 import io.hensu.core.workflow.transition.SuccessTransition;
 import io.hensu.serialization.WorkflowSerializer;
+import io.hensu.server.mcp.McpCatalogs;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.SQLException;
+import java.time.Duration;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -84,6 +87,45 @@ abstract class JdbcRepositoryTestBase {
             ps.executeUpdate();
         } catch (SQLException e) {
             throw new IllegalStateException("Cannot delete executions of " + tenantId, e);
+        }
+    }
+
+    /// How long a catalog version stays live in the repository tests.
+    static final Duration LIVENESS = Duration.ofMinutes(2);
+
+    /// Returns a catalog store over the test database with {@link #LIVENESS}.
+    static JdbcMcpCatalogs catalogs() {
+        return new JdbcMcpCatalogs(dataSource, objectMapper, LIVENESS);
+    }
+
+    /// Publishes a catalog version of a relay listing the given tools.
+    ///
+    /// @param tenantId the tenant, not null
+    /// @param relay the relay, not null
+    /// @param version the version, not null
+    /// @param tools the tool names, not null
+    /// @return the outcome, never null
+    static McpCatalogs.Publication publish(
+            String tenantId, String relay, String version, String... tools) {
+        ArrayNode descriptors = objectMapper.createArrayNode();
+        for (String tool : tools) {
+            descriptors.addObject().put("name", tool).put("description", tool);
+        }
+        return catalogs().publish(tenantId, relay, new McpCatalogs.Catalog(version, descriptors));
+    }
+
+    /// Deletes every catalog version of a tenant, with its tool rows.
+    ///
+    /// @param tenantId the tenant, not null
+    static void deleteCatalogs(String tenantId) {
+        try (Connection c = dataSource.getConnection();
+                PreparedStatement ps =
+                        c.prepareStatement(
+                                "DELETE FROM runtime.mcp_catalogs WHERE tenant_id = ?")) {
+            ps.setString(1, tenantId);
+            ps.executeUpdate();
+        } catch (SQLException e) {
+            throw new IllegalStateException("Cannot delete catalogs of " + tenantId, e);
         }
     }
 

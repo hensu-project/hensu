@@ -19,7 +19,7 @@ import java.util.stream.Collectors;
 final class Checker {
 
     static final long STEAL_MARGIN_MS = 500;
-    static final List<String> SAFETY = List.of("S3", "S3a", "S5", "S6", "S8");
+    static final List<String> SAFETY = List.of("S3", "S3a", "S5", "S6", "S8", "S9");
     static final List<String> LIVENESS = List.of("L1", "L3", "L4");
 
     /// What the checker reads.
@@ -80,7 +80,8 @@ final class Checker {
 
     Checker(Observed observed) {
         this.observed = observed;
-        for (String invariant : List.of("S3", "S3a", "S5", "S6", "S8", "L1", "L2", "L3", "L4")) {
+        for (String invariant :
+                List.of("S3", "S3a", "S5", "S6", "S8", "S9", "L1", "L2", "L3", "L4")) {
             findings.put(invariant, new ArrayList<>());
         }
     }
@@ -88,6 +89,7 @@ final class Checker {
     Report check() {
         buildTimelines();
         checkStaleEffects();
+        checkOwnerOnly();
         checkAtMostOnce();
         checkLiveSteal();
         checkOutcomes();
@@ -184,6 +186,27 @@ final class Checker {
                                 + " after epoch "
                                 + t.epochAt(createdAt)
                                 + " was claimed");
+            }
+        }
+    }
+
+    /// S9: a call is executed only by the relay its intent was routed to, as the database
+    /// recorded it at submit.
+    private void checkOwnerOnly() {
+        Map<String, Object> owners = new HashMap<>();
+        observed.intents()
+                .forEach(
+                        i ->
+                                owners.put(
+                                        i.get("execution_id") + "/" + i.get("call_key"),
+                                        i.get("relay")));
+        for (History.Event e : events("executed")) {
+            Object owner = owners.get(e.key());
+            if (owners.containsKey(e.key()) && !String.valueOf(owner).equals(e.detail())) {
+                add(
+                        "S9",
+                        e.execution(),
+                        "relay " + e.detail() + " executed " + e.key() + ", routed to " + owner);
             }
         }
     }
@@ -488,7 +511,7 @@ final class Checker {
 
     static String markdown(Collection<Report> reports, List<String> labels) {
         StringBuilder md = new StringBuilder("# Fault-injection test\n\n| Seed | ");
-        List<String> columns = List.of("S3", "S3a", "S5", "S6", "S8", "L1", "L2", "L3", "L4");
+        List<String> columns = List.of("S3", "S3a", "S5", "S6", "S8", "S9", "L1", "L2", "L3", "L4");
         md.append(String.join(" | ", columns))
                 .append(
                         " | accepted | completed | claims | calls | late acks refused"

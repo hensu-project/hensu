@@ -10,25 +10,52 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 
 /// Single-process {@link ToolIntents} for deployments without a database.
 ///
-/// The same lifecycle and deadlines as the PostgreSQL implementation, under one lock;
-/// claims are checked against the {@link InMemoryExecutionStore} through `holdsClaim`.
+/// The same lifecycle, deadlines and relay routing as the PostgreSQL implementation,
+/// under one lock; claims are checked against the {@link InMemoryExecutionStore} through
+/// `holdsClaim` and `isLive`, and routing is answered by {@link InMemoryMcpCatalogs}.
 ///
 /// @implNote Thread-safe: every operation holds the queue's lock.
 public final class InMemoryToolIntents implements ToolIntents {
 
-    /// Answers whether a claim is the execution's current one.
-    @FunctionalInterface
-    public interface ClaimCheck {
+    /// What the intents ask of the execution store.
+    public interface Executions {
+
+        /// Answers whether a claim is the execution's current one.
         boolean holds(Claim claim);
+
+        /// Answers whether an execution is `RUNNING` or `RUNNABLE`.
+        boolean isLive(String tenantId, String executionId);
+    }
+
+    /// The routing questions the catalogs answer.
+    public interface Routing {
+
+        /// Returns the relay with a live catalog version listing the tool.
+        ///
+        /// @param tenantId the tenant, not null
+        /// @param toolName the tool, not null
+        /// @return the owning relay, or empty when no live version lists the tool
+        Optional<String> owner(String tenantId, String toolName);
+
+        /// Answers whether a relay's catalog version lists the tool.
+        ///
+        /// @param tenantId the tenant, not null
+        /// @param relay the relay, not null
+        /// @param version the version, not null
+        /// @param toolName the tool, not null
+        /// @return true when it does
+        boolean lists(String tenantId, String relay, String version, String toolName);
     }
 
     private static final class Row {
@@ -41,6 +68,8 @@ public final class InMemoryToolIntents implements ToolIntents {
         final String toolName;
         final String digest;
         final Instant dispatchDeadline;
+        /// The owning relay, null when no live catalog published the tool.
+        final String relay;
         Map<String, Object> arguments;
         String state = "PENDING";
         String token;
@@ -48,7 +77,7 @@ public final class InMemoryToolIntents implements ToolIntents {
         Instant deadline;
         Settlement settlement;
 
-        Row(long id, Claim claim, ToolCall call, Instant dispatchDeadline) {
+        Row(long id, Claim claim, ToolCall call, Instant dispatchDeadline, String relay) {
             this.id = id;
             this.tenantId = claim.tenantId();
             this.executionId = claim.executionId();
@@ -58,10 +87,12 @@ public final class InMemoryToolIntents implements ToolIntents {
             this.digest = CanonicalDigest.of(call.arguments());
             this.arguments = call.arguments();
             this.dispatchDeadline = dispatchDeadline;
+            this.relay = relay;
         }
     }
 
-    private final ClaimCheck claims;
+    private final Executions claims;
+    private final Routing routing;
     private final ClusterSignals signals;
     private final Duration ackDeadline;
     private final Duration callDeadline;
@@ -71,12 +102,14 @@ public final class InMemoryToolIntents implements ToolIntents {
     private long nextId = 1;
 
     public InMemoryToolIntents(
-            ClaimCheck claims,
+            Executions claims,
+            Routing routing,
             ClusterSignals signals,
             Duration ackDeadline,
             Duration callDeadline,
             Duration dispatchDeadline) {
         this.claims = Objects.requireNonNull(claims, "claims must not be null");
+        this.routing = Objects.requireNonNull(routing, "routing must not be null");
         this.signals = Objects.requireNonNull(signals, "signals must not be null");
         this.ackDeadline = ackDeadline;
         this.callDeadline = callDeadline;
@@ -86,6 +119,7 @@ public final class InMemoryToolIntents implements ToolIntents {
     @Override
     public Intent submit(Claim claim, ToolCall call) {
         String tenantId = claim.tenantId();
+        Row row;
         synchronized (this) {
             String k = claim.tenantId() + "/" + claim.executionId() + "/" + call.key();
             Row existing = byKey.get(k);
@@ -101,12 +135,20 @@ public final class InMemoryToolIntents implements ToolIntents {
                 throw new io.hensu.core.execution.RunPreemptedException(
                         "Claim " + claim + " no longer stands");
             }
-            Row row = new Row(nextId++, claim, call, Instant.now().plus(dispatchDeadline));
+            String owner = routing.owner(tenantId, call.toolName()).orElse(null);
+            row = new Row(nextId++, claim, call, Instant.now().plus(dispatchDeadline), owner);
+            if (owner == null) {
+                settle(row, Settlement.unowned(call.toolName()));
+            }
             rows.put(row.id, row);
             byKey.put(k, row);
-            signals.intent(tenantId);
-            return new Intent(row.id, row.key);
         }
+        if (row.relay == null) {
+            signals.outcome(row.id);
+        } else {
+            signals.intent(tenantId, row.relay);
+        }
+        return new Intent(row.id, row.key);
     }
 
     @Override
@@ -117,19 +159,22 @@ public final class InMemoryToolIntents implements ToolIntents {
         }
         return switch (row.state) {
             case "DONE" -> Optional.of(row.settlement);
-            case "CANCELLED" -> Optional.of(new Settlement("CANCELLED", null));
+            case "CANCELLED" -> Optional.of(new Settlement(Settlement.Status.CANCELLED, null));
             default -> Optional.empty();
         };
     }
 
     @Override
-    public synchronized List<Offer> offer(String tenantId, int max) {
+    public synchronized List<Offer> offer(String tenantId, String relay, String version, int max) {
         List<Offer> offers = new ArrayList<>();
         for (Row row : rows.values()) {
             if (offers.size() >= max) {
                 break;
             }
-            if (row.tenantId.equals(tenantId) && row.state.equals("PENDING")) {
+            if (row.tenantId.equals(tenantId)
+                    && relay.equals(row.relay)
+                    && row.state.equals("PENDING")
+                    && routing.lists(tenantId, relay, version, row.toolName)) {
                 row.state = "OFFERED";
                 row.token = UUID.randomUUID().toString();
                 row.offerExpires = Instant.now().plus(ackDeadline);
@@ -146,24 +191,26 @@ public final class InMemoryToolIntents implements ToolIntents {
     }
 
     @Override
-    public synchronized Ack ack(String tenantId, String token) {
-        Row row = byToken(tenantId, token);
+    public synchronized Ack ack(String tenantId, String relay, String token) {
+        Row row = byToken(tenantId, relay, token);
         if (row == null) {
-            return Ack.NOT_OFFERED;
+            return new Ack.NotOffered();
         }
-        if (row.state.equals("OFFERED") && Instant.now().isBefore(row.offerExpires)) {
+        Instant now = Instant.now();
+        if (row.state.equals("OFFERED") && now.isBefore(row.offerExpires)) {
             row.state = "STARTED";
-            row.deadline = Instant.now().plus(callDeadline);
-            return Ack.STARTED;
+            row.deadline = now.plus(callDeadline);
+        } else if (!row.state.equals("STARTED")) {
+            return new Ack.NotOffered();
         }
-        return row.state.equals("STARTED") ? Ack.STARTED : Ack.NOT_OFFERED;
+        return new Ack.Started(Math.max(0, Duration.between(now, row.deadline).toMillis()));
     }
 
     @Override
-    public Completion complete(String tenantId, String token, Settlement outcome) {
+    public Completion complete(String tenantId, String relay, String token, Settlement outcome) {
         long settled;
         synchronized (this) {
-            Row row = byToken(tenantId, token);
+            Row row = byToken(tenantId, relay, token);
             if (row == null) {
                 return Completion.UNKNOWN;
             }
@@ -180,9 +227,25 @@ public final class InMemoryToolIntents implements ToolIntents {
     }
 
     @Override
+    public synchronized Set<String> unwanted(String tenantId, String relay, Set<String> tokens) {
+        Set<String> unwanted = new HashSet<>(tokens);
+        for (Row row : rows.values()) {
+            if (row.token != null
+                    && tokens.contains(row.token)
+                    && row.tenantId.equals(tenantId)
+                    && relay.equals(row.relay)
+                    && (row.state.equals("OFFERED") || row.state.equals("STARTED"))
+                    && claims.isLive(row.tenantId, row.executionId)) {
+                unwanted.remove(row.token);
+            }
+        }
+        return Set.copyOf(unwanted);
+    }
+
+    @Override
     public void expireDeadlines() {
         List<Long> settled = new ArrayList<>();
-        List<String> pending = new ArrayList<>();
+        List<Row> pending = new ArrayList<>();
         synchronized (this) {
             Instant now = Instant.now();
             for (Row row : rows.values()) {
@@ -191,18 +254,18 @@ public final class InMemoryToolIntents implements ToolIntents {
                         if (!now.isBefore(row.offerExpires)) {
                             row.state = "PENDING";
                             row.token = null;
-                            pending.add(row.tenantId);
+                            pending.add(row);
                         }
                     }
                     case "STARTED" -> {
                         if (!now.isBefore(row.deadline)) {
-                            settle(row, new Settlement("TIMEOUT", null));
+                            settle(row, new Settlement(Settlement.Status.TIMEOUT, null));
                             settled.add(row.id);
                         }
                     }
                     case "PENDING" -> {
                         if (!now.isBefore(row.dispatchDeadline)) {
-                            settle(row, new Settlement("UNAVAILABLE", null));
+                            settle(row, new Settlement(Settlement.Status.UNAVAILABLE, null));
                             settled.add(row.id);
                         }
                     }
@@ -210,17 +273,16 @@ public final class InMemoryToolIntents implements ToolIntents {
                 }
             }
         }
-        pending.forEach(signals::intent);
+        pending.forEach(row -> signals.intent(row.tenantId, row.relay));
         settled.forEach(signals::outcome);
     }
 
     /// Follows an execution that paused or finished: settled calls drop their results, and
-    /// when it finished, the intents no relay has taken are cancelled. Intents made under a
-    /// later claim – a resume that came first – are left alone.
+    /// the intents no relay has taken are cancelled. Intents made under a later claim – a
+    /// resume that came first – are left alone.
     ///
     /// @param claim the claim the execution settled under, not null
-    /// @param finished true when it finished, false when it paused
-    public void settled(Claim claim, boolean finished) {
+    public void settled(Claim claim) {
         List<Long> cancelled = new ArrayList<>();
         synchronized (this) {
             for (Row row : rows.values()) {
@@ -231,8 +293,7 @@ public final class InMemoryToolIntents implements ToolIntents {
                 }
                 if (row.state.equals("DONE")) {
                     row.settlement = new Settlement(row.settlement.status(), null);
-                } else if (finished
-                        && (row.state.equals("PENDING") || row.state.equals("OFFERED"))) {
+                } else if (row.state.equals("PENDING") || row.state.equals("OFFERED")) {
                     row.state = "CANCELLED";
                     row.token = null;
                     row.arguments = Map.of();
@@ -249,9 +310,11 @@ public final class InMemoryToolIntents implements ToolIntents {
         row.arguments = Map.of();
     }
 
-    private Row byToken(String tenantId, String token) {
+    private Row byToken(String tenantId, String relay, String token) {
         for (Row row : rows.values()) {
-            if (token.equals(row.token) && row.tenantId.equals(tenantId)) {
+            if (token.equals(row.token)
+                    && row.tenantId.equals(tenantId)
+                    && relay.equals(row.relay)) {
                 return row;
             }
         }

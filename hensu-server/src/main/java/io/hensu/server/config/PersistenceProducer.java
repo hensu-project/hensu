@@ -2,6 +2,7 @@ package io.hensu.server.config;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.hensu.core.state.InMemoryWorkflowStateRepository;
+import io.hensu.server.execution.Claim;
 import io.hensu.server.execution.ExecutionStore;
 import io.hensu.server.mcp.ClusterSignals;
 import io.hensu.server.mcp.McpCatalogs;
@@ -24,6 +25,7 @@ import jakarta.enterprise.inject.Instance;
 import jakarta.enterprise.inject.Produces;
 import jakarta.inject.Inject;
 import jakarta.inject.Singleton;
+import java.time.Clock;
 import java.time.Duration;
 import java.util.Optional;
 import java.util.UUID;
@@ -50,10 +52,18 @@ import org.jboss.logging.Logger;
 /// | `hensu.mcp.ack-deadline`       | `10s`    | How long an offer waits for acknowledgement |
 /// | `hensu.mcp.call-deadline`      | `60s`    | How long an acknowledged call may take      |
 /// | `hensu.mcp.dispatch-deadline`  | `5m`     | How long an intent waits for any relay      |
+/// | `hensu.mcp.relay-liveness`     | `2m`     | How long a catalog version stays live unpolled |
 @ApplicationScoped
 public class PersistenceProducer {
 
     private static final Logger LOG = Logger.getLogger(PersistenceProducer.class);
+
+    /// The shortest time between two event flushes: under load a node adds at most 20
+    /// notifying commits a second for execution events, however many calls it runs.
+    private static final Duration EVENT_FLUSH = Duration.ofMillis(50);
+
+    /// How often the listening connection is checked; a dead one is replaced within 15 s.
+    private static final Duration LISTENER_PROBE = Duration.ofSeconds(10);
 
     @Inject Config config;
 
@@ -80,8 +90,13 @@ public class PersistenceProducer {
     @ConfigProperty(name = "hensu.mcp.dispatch-deadline", defaultValue = "5m")
     Duration dispatchDeadline;
 
+    @ConfigProperty(name = "hensu.mcp.relay-liveness", defaultValue = "2m")
+    Duration relayLiveness;
+
     private InMemoryExecutionStore inMemoryStore;
     private InMemoryToolIntents inMemoryIntents;
+    private InMemoryMcpCatalogs inMemoryCatalogs;
+    private PgEventBus bus;
     private PgNotificationListener listener;
 
     @Produces
@@ -107,7 +122,8 @@ public class PersistenceProducer {
                                         objectMapper,
                                         ackDeadline,
                                         callDeadline,
-                                        dispatchDeadline))
+                                        dispatchDeadline,
+                                        relayLiveness))
                 .orElseGet(this::inMemoryIntents);
     }
 
@@ -115,22 +131,30 @@ public class PersistenceProducer {
     @Singleton
     public McpCatalogs mcpCatalogs() {
         return database()
-                .<McpCatalogs>map(ds -> new JdbcMcpCatalogs(ds, objectMapper))
-                .orElseGet(() -> new InMemoryMcpCatalogs(objectMapper));
+                .<McpCatalogs>map(ds -> new JdbcMcpCatalogs(ds, objectMapper, relayLiveness))
+                .orElseGet(this::inMemoryCatalogs);
     }
 
     void startListening(@Observes StartupEvent event) {
         database()
                 .ifPresent(
                         ds -> {
-                            PgEventBus bus = new PgEventBus(ds, objectMapper, eventBroadcaster);
+                            bus = new PgEventBus(ds, objectMapper, eventBroadcaster, EVENT_FLUSH);
+                            bus.start();
                             eventBroadcaster.attach(bus);
-                            listener = new PgNotificationListener(ds, signals, bus::receive);
+                            listener =
+                                    new PgNotificationListener(
+                                            ds, signals, bus::receive, LISTENER_PROBE);
                             listener.start();
                         });
     }
 
+    /// Runs after the drain, so the events of the runs it hands back still reach the
+    /// cluster.
     void stopListening(@Observes @Priority(10) ShutdownEvent event) {
+        if (bus != null) {
+            bus.stop();
+        }
         if (listener != null) {
             listener.stop();
         }
@@ -149,7 +173,7 @@ public class PersistenceProducer {
             inMemoryStore =
                     new InMemoryExecutionStore(
                             new InMemoryWorkflowStateRepository(),
-                            (claim, finished) -> inMemoryIntents().settled(claim, finished));
+                            claim -> inMemoryIntents().settled(claim));
         }
         return inMemoryStore;
     }
@@ -158,12 +182,31 @@ public class PersistenceProducer {
         if (inMemoryIntents == null) {
             inMemoryIntents =
                     new InMemoryToolIntents(
-                            claim -> inMemoryStore().holdsClaim(claim),
+                            new InMemoryToolIntents.Executions() {
+                                @Override
+                                public boolean holds(Claim claim) {
+                                    return inMemoryStore().holdsClaim(claim);
+                                }
+
+                                @Override
+                                public boolean isLive(String tenantId, String executionId) {
+                                    return inMemoryStore().isLive(tenantId, executionId);
+                                }
+                            },
+                            inMemoryCatalogs(),
                             signals,
                             ackDeadline,
                             callDeadline,
                             dispatchDeadline);
         }
         return inMemoryIntents;
+    }
+
+    private synchronized InMemoryMcpCatalogs inMemoryCatalogs() {
+        if (inMemoryCatalogs == null) {
+            inMemoryCatalogs =
+                    new InMemoryMcpCatalogs(objectMapper, relayLiveness, Clock.systemUTC());
+        }
+        return inMemoryCatalogs;
     }
 }

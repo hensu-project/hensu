@@ -259,7 +259,19 @@ class JdbcExecutionStoreTest extends JdbcRepositoryTestBase {
         nodeA.finish(claim, snapshot("x", 0, "completed"));
 
         assertThat(intentState()).isEqualTo("CANCELLED");
-        assertThat(intents.offer(TENANT, 10)).isEmpty();
+        assertThat(intents.offer(TENANT, "default", "v1", 10)).isEmpty();
+    }
+
+    @Test
+    void pausingCancelsTheIntentsNoRelayHasTaken() throws Exception {
+        Claim claim = nodeA.start(TENANT, snapshot("x", 0));
+        JdbcToolIntents intents = intents();
+        intents.submit(claim, new ToolCall("0#1", "t", Map.of()));
+
+        nodeA.pause(claim, snapshot("x", 0, "paused"));
+
+        assertThat(intentState()).isEqualTo("CANCELLED");
+        assertThat(intents.offer(TENANT, "default", "v1", 10)).isEmpty();
     }
 
     @Test
@@ -267,9 +279,13 @@ class JdbcExecutionStoreTest extends JdbcRepositoryTestBase {
         Claim claim = nodeA.start(TENANT, snapshot("x", 0));
         JdbcToolIntents intents = intents();
         intents.submit(claim, new ToolCall("0#1", "t", Map.of()));
-        String token = intents.offer(TENANT, 10).getFirst().token();
-        intents.ack(TENANT, token);
-        intents.complete(TENANT, token, new Settlement("SUCCESS", "{\"result\":42}"));
+        String token = intents.offer(TENANT, "default", "v1", 10).getFirst().token();
+        intents.ack(TENANT, "default", token);
+        intents.complete(
+                TENANT,
+                "default",
+                token,
+                new Settlement(Settlement.Status.SUCCESS, "{\"result\":42}"));
         assertThat(intentOutcome()).isNotNull();
 
         nodeA.pause(claim, snapshot("x", 1, "paused"));
@@ -278,13 +294,17 @@ class JdbcExecutionStoreTest extends JdbcRepositoryTestBase {
         assertThat(intentState()).isEqualTo("DONE");
     }
 
+    /// Intents with tool `t` published by the default relay, so a call to it is routed.
     private static JdbcToolIntents intents() {
+        deleteCatalogs(TENANT);
+        publish(TENANT, "default", "v1", "t");
         return new JdbcToolIntents(
                 dataSource,
                 objectMapper,
                 Duration.ofSeconds(10),
                 Duration.ofSeconds(60),
-                Duration.ofMinutes(5));
+                Duration.ofMinutes(5),
+                LIVENESS);
     }
 
     private void expire(String executionId) {

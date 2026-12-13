@@ -89,6 +89,7 @@ publicKey.pem
 /.claude/projects/
 /.claude/tmp/
 /.claude/plans/
+/.claude/worktrees/
 
 # Local MCP overrides
 .mcp.local.json

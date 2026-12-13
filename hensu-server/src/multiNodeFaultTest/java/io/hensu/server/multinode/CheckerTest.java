@@ -107,8 +107,26 @@ class CheckerTest {
                 .check();
     }
 
-    /// The relay running the call `key` that workflow node `node` of execution `x` issued.
+    @Test
+    void s9_flagsACallExecutedByARelayItWasNotRoutedTo() {
+        Checker.Report report =
+                check(
+                        List.of(executed("x/0#1", "a", "alt"), executed("x/0#2", "b", "default")),
+                        List.of(intent("0#1", 1, 2_000), intent("0#2", 1, 3_000)));
+
+        assertThat(report.findings().get("S9"))
+                .singleElement()
+                .satisfies(finding -> assertThat(finding.detail()).startsWith("relay alt"));
+        assertThat(report.safetyViolations()).isOne();
+    }
+
+    /// The default relay running the call `key` that workflow node `node` of execution `x`
+    /// issued.
     private static History.Event executed(String key, String node) {
+        return executed(key, node, "default");
+    }
+
+    private static History.Event executed(String key, String node, String relay) {
         return new History.Event(
                 10_000,
                 "executed",
@@ -120,7 +138,7 @@ class CheckerTest {
                 "record",
                 Map.of("execution", "x", "node", node),
                 0,
-                null);
+                relay);
     }
 
     private static Map<String, Object> intent(String callKey, long epoch, long createdAt) {
@@ -130,6 +148,7 @@ class CheckerTest {
         intent.put("call_key", callKey);
         intent.put("created_epoch", epoch);
         intent.put("created_at", createdAt);
+        intent.put("relay", "default");
         return intent;
     }
 

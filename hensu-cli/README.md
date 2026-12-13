@@ -417,6 +417,10 @@ All server commands accept:
 --token  <jwt>    JWT bearer token  (override: hensu.server.token)
 ```
 
+The token must be an API token: its `groups` claim carries `hensu-api`, which the server requires
+on `/api/*`. A relay token (`hensu-relay`) is refused there, as an API token is on the relay
+protocol. `bash dev/gen-jwt.sh` mints an API token by default.
+
 ### `hensu push`
 
 Push a compiled workflow JSON to the server. Run `hensu build` first.

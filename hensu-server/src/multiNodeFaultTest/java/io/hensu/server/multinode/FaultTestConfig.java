@@ -14,13 +14,15 @@ import java.util.List;
 /// @param activeSeconds how long workload and faults run before the quiet period
 /// @param expect what the run asserts about the invariants
 /// @param skewSeconds wall-clock offset of the second node slot in skewed schedules
+/// @param relayVersion the `Hensu-Relay-Version` the test's relays send
 record FaultTestConfig(
         Path serverDir,
         Path reportDir,
         List<Long> seeds,
         int activeSeconds,
         Expectation expect,
-        int skewSeconds) {
+        int skewSeconds,
+        String relayVersion) {
 
     /// What the run asserts once every seed has been checked.
     enum Expectation {
@@ -54,7 +56,9 @@ record FaultTestConfig(
                 Expectation.valueOf(
                         System.getProperty("multiNodeFaultTest.expect", "safe").toUpperCase());
         int skew = Integer.parseInt(System.getProperty("multiNodeFaultTest.skew", "20"));
-        return new FaultTestConfig(serverDir, reportDir, seeds, seconds, expect, skew);
+        String relayVersion = System.getProperty("multiNodeFaultTest.relayVersion", "0.1.0");
+        return new FaultTestConfig(
+                serverDir, reportDir, seeds, seconds, expect, skew, relayVersion);
     }
 
     /// Claim timing, scaled down so that faults bite within a run.

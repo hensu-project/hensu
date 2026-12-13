@@ -120,36 +120,64 @@ public class McpToolProvider implements ToolProvider {
 
     private ToolCallResult render(String toolName, Settlement settlement) {
         return switch (settlement.status()) {
-            case "SUCCESS", "FAILURE" -> fromRelay(toolName, settlement);
-            case "TIMEOUT" ->
+            case SUCCESS, FAILURE -> fromRelay(toolName, settlement);
+            // A relay that lost the connection after sending reports an unknown outcome with
+            // its reason; the call deadline reports none.
+            case TIMEOUT ->
                     ToolCallResult.of(
                             toolName,
                             ToolCallStatus.TIMEOUT,
                             null,
-                            "'"
-                                    + toolName
-                                    + "' started but did not complete within "
-                                    + callDeadline.toSeconds()
-                                    + " s; it may have run, so its outcome is unknown",
+                            reason(settlement)
+                                    .map(
+                                            r ->
+                                                    "'"
+                                                            + toolName
+                                                            + "' may have run, so its outcome"
+                                                            + " is unknown: "
+                                                            + r)
+                                    .orElse(
+                                            "'"
+                                                    + toolName
+                                                    + "' started but did not complete within "
+                                                    + callDeadline.toSeconds()
+                                                    + " s; it may have run, so its outcome is"
+                                                    + " unknown"),
                             null);
-            case "UNAVAILABLE" ->
+            // No live catalog publishes the tool, which the store says at once; or no relay
+            // took the call before the dispatch deadline.
+            case UNAVAILABLE ->
                     ToolCallResult.of(
                             toolName,
                             ToolCallStatus.UNAVAILABLE,
                             null,
-                            "No relay took '"
-                                    + toolName
-                                    + "' within "
-                                    + dispatchDeadline.toSeconds()
-                                    + " s; it did not run",
+                            reason(settlement)
+                                    .map(r -> r + "; it did not run")
+                                    .orElse(
+                                            "No relay took '"
+                                                    + toolName
+                                                    + "' within "
+                                                    + dispatchDeadline.toSeconds()
+                                                    + " s; it did not run"),
                             null);
             // The execution finished under another claim while this run waited.
-            case "CANCELLED" ->
+            case CANCELLED ->
                     throw new RunPreemptedException("Call to '" + toolName + "' was cancelled");
-            default ->
-                    ToolCallResult.failure(
-                            toolName, "Unrecognized tool outcome: " + settlement.status());
         };
+    }
+
+    /// Returns the error message an outcome carries, if it is readable and has one.
+    private static Optional<String> reason(Settlement settlement) {
+        if (settlement.outcome() == null) {
+            return Optional.empty();
+        }
+        try {
+            String message =
+                    JSON.readTree(settlement.outcome()).path("error").path("message").asText("");
+            return message.isBlank() ? Optional.empty() : Optional.of(message);
+        } catch (Exception e) {
+            return Optional.empty();
+        }
     }
 
     private static ToolCallResult fromRelay(String toolName, Settlement settlement) {

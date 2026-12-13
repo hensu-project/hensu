@@ -3,6 +3,7 @@ package io.hensu.server.multinode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import eu.rekawek.toxiproxy.Proxy;
 import eu.rekawek.toxiproxy.ToxiproxyClient;
+import io.hensu.mcp.relay.RelayProtocol;
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.http.HttpClient;
@@ -261,10 +262,48 @@ final class Cluster implements AutoCloseable {
             String body,
             Duration timeout,
             Map<String, String> headers) {
+        return send(node, jwt.token(tenant), method, path, body, timeout, headers);
+    }
+
+    /// Sends a relay request: the relay's own token, the relay version and its instance id.
+    ///
+    /// @param relay the relay's name, or null for a token without the claim
+    /// @param instance the relay process's instance id
+    Reply relayCall(
+            ServerNode node,
+            String tenant,
+            String relay,
+            String instance,
+            String method,
+            String path,
+            String body,
+            Duration timeout) {
+        return send(
+                node,
+                jwt.relayToken(tenant, relay),
+                method,
+                path,
+                body,
+                timeout,
+                Map.of(
+                        RelayProtocol.VERSION_HEADER,
+                        config.relayVersion(),
+                        RelayProtocol.INSTANCE_HEADER,
+                        instance));
+    }
+
+    private Reply send(
+            ServerNode node,
+            String token,
+            String method,
+            String path,
+            String body,
+            Duration timeout,
+            Map<String, String> headers) {
         HttpRequest.Builder request =
                 HttpRequest.newBuilder(node.base().resolve(path))
                         .timeout(timeout)
-                        .header("Authorization", "Bearer " + jwt.token(tenant))
+                        .header("Authorization", "Bearer " + token)
                         .header("Content-Type", "application/json")
                         .header("Accept", "application/json");
         headers.forEach(request::header);

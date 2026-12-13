@@ -2,11 +2,17 @@ package io.hensu.server.persistence;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import io.hensu.core.execution.result.ExecutionHistory;
+import io.hensu.core.state.HensuSnapshot;
+import io.hensu.core.tool.ToolCall;
+import io.hensu.server.execution.Claim;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.SQLException;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.BeforeEach;
@@ -50,5 +56,65 @@ class JdbcToolAuditRepositoryTest extends JdbcRepositoryTestBase {
         repository.record(TENANT, entry);
 
         assertThat(repository.findByExecution(TENANT, "exec-1")).containsExactly(entry);
+    }
+
+    @Test
+    void aCallRecordsTheRelayItsIntentWasRoutedTo() throws SQLException {
+        deleteExecutions(TENANT);
+        deleteCatalogs(TENANT);
+        JdbcWorkflowRepository workflows = new JdbcWorkflowRepository(dataSource);
+        workflows.deleteAllForTenant(TENANT);
+        workflows.save(TENANT, buildWorkflow("wf"));
+        JdbcExecutionStore store =
+                new JdbcExecutionStore(dataSource, objectMapper, "node-a", Duration.ofSeconds(30));
+        Claim claim =
+                store.start(
+                        TENANT,
+                        new HensuSnapshot(
+                                "wf",
+                                "exec-r",
+                                "process",
+                                new HashMap<>(),
+                                Map.of(),
+                                new ExecutionHistory(),
+                                null,
+                                Instant.now(),
+                                "checkpoint",
+                                0));
+        publish(TENANT, "files", "f1", "read_file");
+        new JdbcToolIntents(
+                        dataSource,
+                        objectMapper,
+                        Duration.ofSeconds(10),
+                        Duration.ofSeconds(60),
+                        Duration.ofMinutes(5),
+                        LIVENESS)
+                .submit(claim, new ToolCall("0#1", "read_file", Map.of()));
+
+        repository.record(
+                TENANT,
+                new ToolAuditEntry(
+                        "exec-r",
+                        "process",
+                        "writer",
+                        "read_file",
+                        "SUCCESS",
+                        null,
+                        3,
+                        Instant.now(),
+                        List.of(),
+                        Map.of(),
+                        "ok",
+                        "exec-r/0#1"));
+
+        try (Connection c = dataSource.getConnection();
+                var rs =
+                        c.createStatement()
+                                .executeQuery(
+                                        "SELECT relay FROM runtime.tool_audit"
+                                                + " WHERE call_id = 'exec-r/0#1'")) {
+            assertThat(rs.next()).isTrue();
+            assertThat(rs.getString(1)).isEqualTo("files");
+        }
     }
 }

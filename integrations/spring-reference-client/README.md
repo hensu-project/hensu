@@ -83,17 +83,19 @@ When the agent finishes its analysis the workflow pauses and the console prints 
 ```bash
 curl -X POST http://localhost:8081/demo/review/{executionId} \
      -H 'Content-Type: application/json' \
-     -d '{"approved":true,"modifications":{}}'
+     -d '{"correlationId":"{correlationId}","approved":true,"modifications":{}}'
 ```
 
 **Reject:**
 ```bash
 curl -X POST http://localhost:8081/demo/review/{executionId} \
      -H 'Content-Type: application/json' \
-     -d '{"approved":false,"modifications":{}}'
+     -d '{"correlationId":"{correlationId}","approved":false,"modifications":{}}'
 ```
 
-Replace `{executionId}` with the ID printed in the console output.
+Replace `{executionId}` and `{correlationId}` with the values printed in the console output. The
+correlation id comes from the `execution.paused` event, and a submission without it is refused
+with `400`.
 
 ## JWT (non-inmem profiles)
 
@@ -106,6 +108,10 @@ export HENSU_TOKEN=eyJ...
 
 The token is read from `${HENSU_TOKEN}` in `application.yml`. If the variable is unset the
 token defaults to empty, which is correct for the `inmem` profile (auth disabled).
+
+The client makes REST calls and runs the tool relay with this one token, and the server admits
+`/api/*` only for the `hensu-api` role and `/mcp/*` only for `hensu-relay`, both taken from the
+token's `groups` claim. The token must therefore carry both groups.
 
 ## Project structure
 

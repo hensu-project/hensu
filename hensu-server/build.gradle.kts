@@ -79,6 +79,8 @@ val multiNodeFaultTest: SourceSet by sourceSets.creating
 dependencies {
     // The source set shares no configuration with the server, so it imports the BOM itself
     "multiNodeFaultTestImplementation"(platform("io.quarkus.platform:quarkus-bom:3.35.2"))
+    // The relay protocol's constants and version window, shared with server and relay.
+    "multiNodeFaultTestImplementation"(project(":hensu-mcp"))
     "multiNodeFaultTestImplementation"("org.junit.jupiter:junit-jupiter")
     "multiNodeFaultTestImplementation"("org.assertj:assertj-core:3.27.7")
     "multiNodeFaultTestImplementation"("org.testcontainers:testcontainers")
@@ -116,6 +118,13 @@ tasks.register<Test>("multiNodeFaultTest") {
     systemProperty(
         "multiNodeFaultTest.reportDir",
         layout.buildDirectory.dir("multi-node-fault-test").get().asFile.absolutePath,
+    )
+    // The version the test's relays send; the server under test must serve it.
+    systemProperty(
+        "multiNodeFaultTest.relayVersion",
+        providers.gradleProperty("multiNodeFaultTest.relayVersion")
+            .orElse(project.version.toString())
+            .get(),
     )
     listOf("seeds", "seconds", "expect", "skew").forEach { key ->
         providers.gradleProperty("multiNodeFaultTest.$key").orNull?.let {

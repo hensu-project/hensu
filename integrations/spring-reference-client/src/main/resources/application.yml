@@ -12,6 +12,10 @@ hensu:
   # Tenant identifier – the JWT claim the server binds this relay's tool calls to.
   tenant-id: dev-tenant
 
+  # Relay protocol version sent on every request; the server serves its own minor release
+  # and the one before.
+  relay-version: 0.1.0
+
   demo:
     # Set to true to auto-start the demo execution on startup
     enabled: true

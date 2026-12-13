@@ -157,7 +157,9 @@ or IDE). Quarkus Dev Services is disabled — the docker-compose container is us
 TOKEN=$(bash dev/gen-jwt.sh)
 ```
 
-Token is valid for 1 hour. Pass it as a Bearer header:
+Token is valid for 1 hour. Its `groups` claim is `hensu-api`, the role `/api/*` requires; a relay
+needs a token of its own, minted with `--relay <name>`, whose `hensu-relay` group is the role
+`/mcp/*` requires and whose `hensu_relay` claim names the relay. Pass it as a Bearer header:
 
 ```bash
 curl -H "Authorization: Bearer $TOKEN" http://localhost:8080/api/v1/workflows
@@ -342,6 +344,7 @@ io.hensu.server/
 │   ├── McpToolProvider          # Records a call as an intent and awaits its outcome
 │   ├── ToolIntents              # Intent state machine: submit, offer, ack, complete, expire
 │   ├── McpCatalogs              # Published relay catalogs, cached by content
+│   ├── RelayDispatch            # Answers a relay's long poll: offers and cancellations
 │   └── ClusterSignals           # Wake-ups for waiting polls and calls
 │
 ├── security/              # JWT + tenant resolution + error mapping
@@ -1248,7 +1251,7 @@ These tests require Docker for Testcontainers. Run them separately:
 Several nodes run behind an ordinary load balancer, all active, sharing one PostgreSQL. Which node
 runs an execution is decided by a **claim** on its row, never by where a request landed, so any node
 answers any request. Decision 9 of `docs/unified-architecture.md` states the guarantees;
-`docs/multi-node-execution-protocol.md` has the fault model, the invariants (S1–S8, L1–L5) the code
+`docs/multi-node-execution-protocol.md` has the fault model, the invariants (S1–S9, L1–L5) the code
 and tests are named after, the TLA+ model and the fault-injection test.
 
 ### Claims
@@ -1286,7 +1289,7 @@ compares it in the same statement. The rules a change to this code must keep:
 | `ClaimRenewalJob`        | `workflow/`    | `@Scheduled` every `${hensu.claim.renew-interval:10s}` – `registry.renewAll()`                       |
 | `ExecutionPickupJob`     | `workflow/`    | `@Scheduled` every `${hensu.claim.pickup-interval:5s}` and on `hensu_runnable` – claims and resumes  |
 | `IntentDeadlineJob`      | `workflow/`    | `@Scheduled` every second – offer, call and dispatch deadlines of tool intents                       |
-| `PgNotificationListener` | `persistence/` | `LISTEN hensu_intent, hensu_outcome, hensu_runnable, hensu_events`; reconnects with backoff          |
+| `PgNotificationListener` | `persistence/` | `LISTEN hensu_intent, hensu_outcome, hensu_runnable, hensu_events`; probed every 10 s, reconnects    |
 | `DrainingReadinessCheck` | `health/`      | `/q/health/ready` is down while draining or when the database is unreachable                         |
 
 ### Step Journal
