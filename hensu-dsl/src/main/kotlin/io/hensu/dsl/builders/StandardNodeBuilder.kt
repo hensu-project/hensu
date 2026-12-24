@@ -60,7 +60,7 @@ class StandardNodeBuilder(private val id: String, private val workingDirectory: 
 
     /**
      * Define transition on success. Usage: `onSuccess goto "next_node"` or `onSuccess goto
-     * "next_node" withFeedback`
+     * "next_node" with feedback`
      */
     infix fun onSuccess.goto(targetNode: String): GotoHandle {
         transitionBuilder.addSuccessTransition(targetNode)
@@ -88,7 +88,7 @@ class StandardNodeBuilder(private val id: String, private val workingDirectory: 
 
     /**
      * Define transition on agent approval. Usage: `onApproval goto "finalize"` or `onApproval goto
-     * "finalize" withFeedback`
+     * "finalize" with feedback`
      */
     infix fun onApproval.goto(targetNode: String): GotoHandle {
         transitionBuilder.addApprovalTransition(true, targetNode)
@@ -99,7 +99,7 @@ class StandardNodeBuilder(private val id: String, private val workingDirectory: 
 
     /**
      * Define transition on agent rejection. Usage: `onRejection goto "improve"` or `onRejection
-     * goto "improve" withFeedback`
+     * goto "improve" with feedback`
      */
     infix fun onRejection.goto(targetNode: String): GotoHandle {
         transitionBuilder.addApprovalTransition(false, targetNode)

@@ -27,11 +27,13 @@ internal constructor(
     /**
      * Accepted as no-op – revise backtracks always preserve feedback by design.
      *
-     * Allows `revise "producer" withFeedback retry 3 otherwise "escalate"` without breaking the
+     * Allows `revise "producer" with feedback retry 3 otherwise "escalate"` without breaking the
      * chain. Redundant but harmless.
+     *
+     * @param marker the [feedback] keyword
+     * @return this builder, so the chain continues with [retry]
      */
-    val withFeedback: ReviseBuilder
-        get() = this
+    infix fun with(marker: feedback): ReviseBuilder = this
 
     /**
      * Specifies the maximum retry attempts before escalation.
@@ -70,10 +72,10 @@ internal constructor(
      * Adds a [BoundedTransition] wrapping the inner trigger with the configured namespace and
      * budget.
      *
-     * Usage: `otherwise "escalate"` or `otherwise "escalate" withFeedback`
+     * Usage: `otherwise "escalate"` or `otherwise "escalate" with feedback`
      *
      * @param targetNode the node to transition to after all retries fail
-     * @return handle for optional `withFeedback` chaining on the escalation edge
+     * @return handle for optional `with feedback` chaining on the escalation edge
      */
     infix fun otherwise(targetNode: String): OtherwiseHandle {
         rules.add(BoundedTransition(trigger, namespace, budget, targetNode))
@@ -82,11 +84,11 @@ internal constructor(
 }
 
 /**
- * Handle returned by [ReviseRetryBuilder.otherwise] to allow optional `withFeedback` on the
+ * Handle returned by [ReviseRetryBuilder.otherwise] to allow optional `with feedback` on the
  * escalation edge.
  *
- * When `withFeedback` is accessed, the last-added [BoundedTransition] is replaced with one that has
- * `escalationWithFeedback=true`.
+ * When `with feedback` is applied, the [BoundedTransition] this handle was created for is replaced
+ * in place with one that has `escalationWithFeedback=true`.
  */
 class OtherwiseHandle
 internal constructor(
@@ -96,14 +98,16 @@ internal constructor(
     private val budget: Int,
     private val targetNode: String,
 ) {
+    private val index = rules.lastIndex
+
     /**
      * Marks the escalation transition as feedback-preserving.
      *
-     * Usage: `otherwise "escalate" withFeedback`
+     * Usage: `otherwise "escalate" with feedback`
+     *
+     * @param marker the [feedback] keyword
      */
-    val withFeedback: Unit
-        get() {
-            rules.removeLastOrNull()
-            rules.add(BoundedTransition(trigger, namespace, budget, targetNode, true))
-        }
+    infix fun with(marker: feedback) {
+        rules[index] = BoundedTransition(trigger, namespace, budget, targetNode, true)
+    }
 }

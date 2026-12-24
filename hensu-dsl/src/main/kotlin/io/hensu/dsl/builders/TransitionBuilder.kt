@@ -183,10 +183,11 @@ class TransitionBuilder {
 }
 
 /**
- * Handle returned by `goto` methods to allow optional `withFeedback` chaining.
+ * Handle returned by `goto` methods to allow optional `with feedback` chaining.
  *
- * When `withFeedback` is accessed, the last-added rule is replaced with a feedback-preserving
- * variant via the provided factory.
+ * When `with feedback` is applied, the rule this handle was created for is replaced in place with a
+ * feedback-preserving variant via the provided factory. Rules added in the meantime are left alone,
+ * and declaration order is kept.
  *
  * @property rules the mutable rule list containing the just-added rule
  * @property feedbackFactory produces the feedback-preserving replacement rule
@@ -196,14 +197,16 @@ internal constructor(
     private val rules: MutableList<TransitionRule>,
     private val feedbackFactory: () -> TransitionRule,
 ) {
+    private val index = rules.lastIndex
+
     /**
      * Marks this transition as feedback-preserving.
      *
-     * Usage: `onSuccess goto "node" withFeedback`
+     * Usage: `onSuccess goto "node" with feedback`
+     *
+     * @param marker the [feedback] keyword
      */
-    val withFeedback: Unit
-        get() {
-            rules.removeLastOrNull()
-            rules.add(feedbackFactory())
-        }
+    infix fun with(marker: feedback) {
+        rules[index] = feedbackFactory()
+    }
 }

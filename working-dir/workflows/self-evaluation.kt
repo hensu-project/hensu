@@ -100,7 +100,7 @@ fun selfEvaluationWorkflow() = workflow("self-evaluation") {
             writes("article")
 
             onScore {
-                whenScore greaterThanOrEqual 70.0 goto "review" withFeedback
+                whenScore greaterThanOrEqual 70.0 goto "review" with feedback
                 whenScore lessThan 70.0 goto "fail"
             }
         }

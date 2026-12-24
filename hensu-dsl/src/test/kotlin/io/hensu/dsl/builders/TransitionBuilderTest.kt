@@ -1,11 +1,14 @@
 package io.hensu.dsl.builders
 
+import io.hensu.core.execution.result.ExitStatus
 import io.hensu.core.rubric.model.ComparisonOperator
 import io.hensu.core.workflow.node.StandardNode
 import io.hensu.core.workflow.transition.AlwaysTransition
+import io.hensu.core.workflow.transition.ApprovalTransition
 import io.hensu.core.workflow.transition.BoundedTransition
 import io.hensu.core.workflow.transition.Condition
 import io.hensu.core.workflow.transition.ConditionTransition
+import io.hensu.core.workflow.transition.FailureTransition
 import io.hensu.core.workflow.transition.ScoreTransition
 import io.hensu.dsl.WorkingDirectory
 import io.hensu.dsl.extensions.asKotlinRange
@@ -307,5 +310,50 @@ class TransitionBuilderTest {
                 }
             }
             .hasMessageContaining("otherwise")
+    }
+
+    @Test
+    fun `with feedback on a held handle marks its own rule and keeps the later ones`() {
+        val workflow =
+            workflow("HeldHandles", workingDir) {
+                agents {
+                    agent("worker") {
+                        role = "Test"
+                        model = "test"
+                    }
+                }
+
+                graph {
+                    start at "write"
+
+                    node("write") {
+                        agent = "worker"
+                        prompt = "Write"
+
+                        val approved = onApproval goto "done"
+                        val escalated = onRejection revise "write" retry 2 otherwise "failed"
+                        onFailure goto "failed"
+
+                        approved with feedback
+                        escalated with feedback
+                    }
+
+                    end("done")
+                    end("failed", ExitStatus.FAILURE)
+                }
+            }
+
+        assertThat((workflow.nodes["write"] as StandardNode).transitionRules)
+            .containsExactly(
+                ApprovalTransition(true, "done", true),
+                BoundedTransition(
+                    ApprovalTransition(false, "write"),
+                    "approval",
+                    2,
+                    "failed",
+                    true,
+                ),
+                FailureTransition("failed"),
+            )
     }
 }

@@ -28,10 +28,10 @@ internal constructor(
      * Completes the score condition by specifying the transition target.
      *
      * Usage: `whenScore greaterThan 80.0 goto "success"` or `whenScore lessThan 70.0 goto "write"
-     * withFeedback`
+     * with feedback`
      *
      * @param targetNode the node to transition to when this condition matches, not null
-     * @return handle for optional `withFeedback` chaining
+     * @return handle for optional `with feedback` chaining
      */
     infix fun goto(targetNode: String): ScoreGotoHandle {
         val condition = ScoreCondition(operator, value, range, targetNode)
@@ -55,9 +55,9 @@ internal constructor(
 }
 
 /**
- * Handle returned by [ScoreConditionBuilder.goto] to allow optional `withFeedback` chaining.
+ * Handle returned by [ScoreConditionBuilder.goto] to allow optional `with feedback` chaining.
  *
- * When `withFeedback` is accessed, the owning block moves the condition from the standard list to
+ * When `with feedback` is applied, the owning block moves the condition from the standard list to
  * the feedback list, causing [ScoreTransitionBuilder.buildAll] to emit a separate
  * feedback-preserving `ScoreTransition`.
  */
@@ -69,8 +69,11 @@ internal constructor(
     /**
      * Marks this transition as feedback-preserving.
      *
-     * Usage: `whenScore lessThan 70.0 goto "write" withFeedback`
+     * Usage: `whenScore lessThan 70.0 goto "write" with feedback`
+     *
+     * @param marker the [feedback] keyword
      */
-    val withFeedback: Unit
-        get() = owner.markFeedback(condition)
+    infix fun with(marker: feedback) {
+        owner.markFeedback(condition)
+    }
 }

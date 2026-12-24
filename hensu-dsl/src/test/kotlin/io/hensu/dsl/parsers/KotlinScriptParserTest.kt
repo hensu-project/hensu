@@ -3,8 +3,14 @@ package io.hensu.dsl.parsers
 import io.hensu.core.review.ReviewConfig
 import io.hensu.core.review.ReviewMode
 import io.hensu.core.rubric.model.ComparisonOperator
+import io.hensu.core.rubric.model.ScoreCondition
+import io.hensu.core.workflow.Workflow
 import io.hensu.core.workflow.node.StandardNode
+import io.hensu.core.workflow.transition.AlwaysTransition
+import io.hensu.core.workflow.transition.ApprovalTransition
 import io.hensu.core.workflow.transition.BoundedTransition
+import io.hensu.core.workflow.transition.Condition
+import io.hensu.core.workflow.transition.ConditionTransition
 import io.hensu.core.workflow.transition.ScoreTransition
 import io.hensu.core.workflow.transition.SuccessTransition
 import io.hensu.dsl.WorkingDirectory
@@ -225,5 +231,171 @@ class KotlinScriptParserTest {
                 "Workflow 'brokenrefs' has schema violations:\n" +
                     "Node 'step-one' has transition to 'nonexistent-node' which does not exist in the workflow"
             )
+    }
+
+    @Test
+    fun `with feedback marks exactly the annotated edge on every transition kind`() {
+        Files.createDirectories(tempDir.resolve("workflows"))
+        Files.createDirectories(tempDir.resolve("prompts"))
+        Files.createDirectories(tempDir.resolve("rubrics"))
+
+        // The prompt mentions the clause to prove script text is never rewritten.
+        val content =
+            """
+            fun feedbackEdges() = workflow("FeedbackEdges") {
+                agents {
+                    agent("worker") {
+                        role = "Worker"
+                        model = Models.GPT_4
+                    }
+                }
+
+                state {
+                    variable("draft", VarType.STRING, "the draft")
+                    variable("status", VarType.STRING, "the status")
+                }
+
+                graph {
+                    start at "write"
+
+                    node("write") {
+                        agent = "worker"
+                        prompt = "onSuccess goto x withFeedback, or with feedback"
+                        writes("draft")
+                        onScore {
+                            whenScore lessThan 70.0 goto "write" with feedback
+                            whenScore greaterThan 90.0 goto "done"
+                            otherwise goto "review" with feedback
+                        }
+                        onSuccess goto "review" with feedback
+                    }
+
+                    node("review") {
+                        agent = "worker"
+                        prompt = "Review {draft}"
+                        writes("status")
+                        onCondition("status") {
+                            whenValue equalTo "partial" goto
+                                "write" with feedback
+                            whenValue equalTo "complete" goto "done"
+                            otherwise goto "triage" with feedback
+                        }
+                    }
+
+                    node("triage") {
+                        agent = "worker"
+                        prompt = "Triage {draft}"
+                        onApproval goto "done" with feedback
+                        onRejection revise "write" with feedback retry 3 otherwise "failed" with feedback
+                    }
+
+                    node("unmarked") {
+                        agent = "worker"
+                        prompt = "Triage {draft}"
+                        onApproval goto "done"
+                        onRejection revise "write" with feedback retry 3 otherwise "failed"
+                    }
+
+                    end("done", ExitStatus.SUCCESS)
+                    end("failed", ExitStatus.FAILURE)
+                }
+            }
+            """
+                .trimIndent()
+
+        val workflow = kotlinParser.parse(content, WorkingDirectory.of(tempDir))
+        fun rulesOf(id: String) = (workflow.nodes[id] as StandardNode).transitionRules
+
+        assertThat((workflow.nodes["write"] as StandardNode).prompt)
+            .isEqualTo("onSuccess goto x withFeedback, or with feedback")
+
+        assertThat(rulesOf("write"))
+            .containsExactly(
+                ScoreTransition(
+                    listOf(ScoreCondition(ComparisonOperator.GT, 90.0, null, "done")),
+                    false,
+                ),
+                ScoreTransition(
+                    listOf(ScoreCondition(ComparisonOperator.LT, 70.0, null, "write")),
+                    true,
+                ),
+                AlwaysTransition("review", true),
+                SuccessTransition("review", true),
+            )
+        assertThat(rulesOf("review"))
+            .containsExactly(
+                ConditionTransition("status", Condition.Equals("partial"), "write", true),
+                ConditionTransition("status", Condition.Equals("complete"), "done", false),
+                AlwaysTransition("triage", true),
+            )
+        assertThat(rulesOf("triage"))
+            .containsExactly(
+                ApprovalTransition(true, "done", true),
+                BoundedTransition(ApprovalTransition(false, "write"), "approval", 3, "failed", true),
+            )
+        assertThat(rulesOf("unmarked"))
+            .containsExactly(
+                ApprovalTransition(true, "done", false),
+                BoundedTransition(
+                    ApprovalTransition(false, "write"),
+                    "approval",
+                    3,
+                    "failed",
+                    false,
+                ),
+            )
+    }
+
+    private val promptWithImport = "Fix this:\nimport os\nprint(1)"
+
+    /** File-header import, `VarType`, `Duration`, and a prompt line that looks like an import. */
+    private val headerImportScript =
+        """
+        // header comment
+        import java.util.Locale
+
+        fun imports() = workflow("Imports") {
+            description = "x".uppercase(Locale.ROOT) + Duration.ofSeconds(1).seconds
+            agents {
+                agent("worker") {
+                    role = "Worker"
+                    model = Models.GPT_4
+                }
+            }
+            state { variable("fix", VarType.STRING, "the fix") }
+            graph {
+                start at "fix"
+                node("fix") {
+                    agent = "worker"
+                    prompt = ${"\"\"\""}Fix this:
+import os
+print(1)${"\"\"\""}
+                    writes("fix")
+                    onSuccess goto "done" with feedback
+                }
+                end("done")
+            }
+        }
+        """
+
+    private fun assertHeaderImportWorkflow(workflow: Workflow) {
+        val node = workflow.nodes["fix"] as StandardNode
+        assertThat(node.prompt).isEqualTo(promptWithImport)
+        assertThat(node.transitionRules).containsExactly(SuccessTransition("done", true))
+        assertThat(workflow.metadata.description).isEqualTo("X1")
+    }
+
+    @Test
+    fun `header imports resolve and import lines inside a prompt survive`() {
+        assertHeaderImportWorkflow(
+            kotlinParser.parse(headerImportScript, WorkingDirectory.of(tempDir))
+        )
+    }
+
+    @Test
+    fun `JSR-223 fallback sees the same imports as the direct path`() {
+        assertHeaderImportWorkflow(
+            kotlinParser.parseViaJsr223(headerImportScript, WorkingDirectory.of(tempDir))
+        )
     }
 }
