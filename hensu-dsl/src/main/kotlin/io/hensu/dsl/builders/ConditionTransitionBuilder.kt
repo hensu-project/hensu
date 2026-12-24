@@ -31,7 +31,7 @@ import io.hensu.core.workflow.transition.TransitionRule
  * ```
  *
  * Unlike the older `goto`-handle builders, arms collect pending state and each rule is appended
- * exactly once when the block completes ([buildAll]) – `withFeedback` flips a flag on the pending
+ * exactly once when the block completes ([buildAll]) – `with feedback` flips a flag on the pending
  * arm instead of replacing an already-added rule.
  *
  * @property variable name of the declared writes variable this block routes on
@@ -240,10 +240,10 @@ internal constructor(
     /**
      * Completes the arm with a direct transition target.
      *
-     * Usage: `whenValue equalTo "complete" goto "publish"` or `... goto "publish" withFeedback`
+     * Usage: `whenValue equalTo "complete" goto "publish"` or `... goto "publish" with feedback`
      *
      * @param targetNode the node to transition to when this arm matches
-     * @return handle for optional `withFeedback` chaining
+     * @return handle for optional `with feedback` chaining
      */
     infix fun goto(targetNode: String): ConditionFeedbackHandle {
         val arm = ConditionTransitionBuilder.GotoArm(condition, targetNode)
@@ -282,10 +282,10 @@ class ConditionElseBuilder internal constructor(private val builder: ConditionTr
     /**
      * Routes every unmatched value to a direct target.
      *
-     * Usage: `otherwise goto "review"` or `otherwise goto "review" withFeedback`
+     * Usage: `otherwise goto "review"` or `otherwise goto "review" with feedback`
      *
      * @param targetNode the node to transition to
-     * @return handle for optional `withFeedback` chaining
+     * @return handle for optional `with feedback` chaining
      */
     infix fun goto(targetNode: String): ConditionFeedbackHandle {
         val arm = ConditionTransitionBuilder.ElseGotoArm(targetNode)
@@ -309,7 +309,7 @@ class ConditionElseBuilder internal constructor(private val builder: ConditionTr
 }
 
 /**
- * Handle allowing optional `withFeedback` on a pending condition arm.
+ * Handle allowing optional `with feedback` on a pending condition arm.
  *
  * Flips a flag on the pending arm – the rule itself is constructed once at block completion, so no
  * list surgery is involved.
@@ -318,8 +318,11 @@ class ConditionFeedbackHandle internal constructor(private val markFeedback: () 
     /**
      * Marks the pending arm as feedback-preserving.
      *
-     * Usage: `whenValue equalTo "partial" goto "refine" withFeedback`
+     * Usage: `whenValue equalTo "partial" goto "refine" with feedback`
+     *
+     * @param marker the [feedback] keyword
      */
-    val withFeedback: Unit
-        get() = markFeedback()
+    infix fun with(marker: feedback) {
+        markFeedback()
+    }
 }

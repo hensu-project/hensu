@@ -200,7 +200,7 @@ rule that returns a valid target node ID wins, and the state is updated to point
 current node was already updated by the backtracking processor. The flag is then reset. Throws
 `IllegalStateException` if no rule matches, preventing the workflow from silently getting stuck.
 
-Two further responsibilities live here:
+Three further responsibilities live here:
 
 - **Mismatch diagnostics.** When a rule yields no match but reports a type-mismatch via
   `TransitionRule.mismatchDiagnostic(state)` (e.g. a `ConditionTransition` whose routed variable is absent or
@@ -212,6 +212,11 @@ Two further responsibilities live here:
   its own feedback lifecycle). Declared condition variables are therefore cleared on every transition, preventing a
   stale value from a previous iteration from firing an exit arm prematurely. No other component clears engine
   variables from the state context.
+- **Feedback lifecycle.** `recommendation` survives a backtrack whose trigger carries feedback and a forward rule
+  marked `withFeedback()`; any other transition clears it. For a consensus node the processor first takes the vote
+  details that `ParallelNodeExecutor` stored (the judge's reasoning under `JUDGE_DECIDES`). It publishes them as
+  `recommendation` on a consensus backtrack or a marked edge, whichever way the vote went, and otherwise drops them. On
+  a marked edge a reviewer's reason is applied last, so it wins.
 
 ### Parallel Branch Concurrency
 
@@ -832,7 +837,7 @@ See the [DSL Reference](dsl-reference.md#condition-based-transitions-oncondition
 
 ### Bounded Revise
 
-`BoundedTransition` decorates a trigger rule (`ApprovalTransition`, `NoConsensusTransition`, a single-condition `ScoreTransition`, a `ConditionTransition` arm, or an `AlwaysTransition` else-arm) with a per-node retry budget and an escalation target. It backs the DSL `revise "producer" retry N otherwise "escalate"` form on `onRejection`, `onNoConsensus`, score arms, and condition arms. Counters are namespaced per node and trigger kind (`approval`, `consensus`, `score`, `condition`) in `HensuState`; `TransitionPostProcessor` increments on a backtrack and resets on any forward move. The decorator is transparent to engine-variable wiring — injectors and output extraction consume `TransitionRule.requiredRoutingVars()`, and feedback injection consumes `TransitionRule.retryFeedback()` (`NONE` for failure triggers, `CONSENSUS` for no-consensus, `RECOMMENDATION` otherwise) rather than `instanceof`, so a revise-only node still gets its `approved`/`score`/`recommendation` instructions and decorators keep their semantics. See the [DSL Reference](dsl-reference.md#bounded-revise-revise) for author-facing syntax.
+`BoundedTransition` decorates a trigger rule (`ApprovalTransition`, `NoConsensusTransition`, a single-condition `ScoreTransition`, a `ConditionTransition` arm, or an `AlwaysTransition` else-arm) with a per-node retry budget and an escalation target. It backs the DSL `revise "producer" retry N otherwise "escalate"` form on `onRejection`, `onNoConsensus`, score arms, and condition arms. Counters are namespaced per node and trigger kind (`approval`, `consensus`, `score`, `condition`) in `HensuState`; `TransitionPostProcessor` increments on a backtrack and resets on any forward move. The decorator is transparent to engine-variable wiring — injectors and output extraction consume `TransitionRule.requiredRoutingVars()`, and the feedback carried by a backtrack comes from `TransitionRule.retryFeedback()` (`NONE` for failure triggers, `CONSENSUS` for no-consensus, `RECOMMENDATION` otherwise) rather than `instanceof`, so a revise-only node still gets its `approved`/`score`/`recommendation` instructions and decorators keep their semantics. The escalation edge is a forward move and carries feedback only when marked `with feedback`. See the [DSL Reference](dsl-reference.md#bounded-revise-revise) for author-facing syntax.
 
 ## State Schema
 
@@ -944,7 +949,7 @@ class — the single source of truth for all engine-managed variable keys.
 `FeedbackContextInjector` runs first and is the odd one out: it surfaces *prior* feedback rather
 than instructing the agent to produce a new variable. It appends a `### Previous Feedback` section
 whenever the context carries a non-blank `recommendation` value (preserved across a backtrack
-`revise` or a forward `withFeedback` transition — see `TransitionPostProcessor` for the lifecycle).
+`revise` or a forward `with feedback` transition — see `TransitionPostProcessor` for the lifecycle).
 
 Each remaining injector fires when **either** of two conditions is met:
 1. A transition rule on the node declares the injector's variable via

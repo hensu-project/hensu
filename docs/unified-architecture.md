@@ -429,7 +429,7 @@ engine variable written directly to context by the agent's synthesis step — no
 outputs are sent back for revision. The evaluator also accumulates feedback into the `recommendation`
 engine variable; `FeedbackContextInjector` then surfaces it to the next agent automatically as a
 `### Previous Feedback` section whenever the feedback is preserved across the transition (backtracking
-`revise` arms preserve it; a plain forward `goto` clears it unless marked `withFeedback`).
+`revise` arms preserve it; a plain forward `goto` clears it unless marked `with feedback`).
 
 ### 8. Storage Architecture
 

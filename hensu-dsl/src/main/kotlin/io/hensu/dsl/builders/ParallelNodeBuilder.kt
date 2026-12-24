@@ -98,8 +98,8 @@ class ParallelNodeBuilder(private val id: String, private val workingDirectory: 
     /**
      * Defines transition when consensus is not reached.
      *
-     * Usage: `onNoConsensus goto "needs_review"` or `onNoConsensus goto "needs_review"
-     * withFeedback`
+     * Usage: `onNoConsensus goto "needs_review"` or `onNoConsensus goto "needs_review" with
+     * feedback`
      *
      * @param targetNode the node to transition to when no consensus, not null
      */

@@ -119,8 +119,9 @@ class ScoreTransitionBuilder {
 
     /** Moves a goto arm to the feedback-preserving list (called back by [ScoreGotoHandle]). */
     internal fun markFeedback(condition: ScoreCondition) {
-        conditions.remove(condition)
-        feedbackConditions.add(condition)
+        if (conditions.remove(condition)) {
+            feedbackConditions.add(condition)
+        }
     }
 
     /**
@@ -191,10 +192,10 @@ class ScoreElseBuilder internal constructor(private val elseRules: MutableList<T
     /**
      * Routes every unmatched score to a direct target.
      *
-     * Usage: `otherwise goto "review"` or `otherwise goto "review" withFeedback`
+     * Usage: `otherwise goto "review"` or `otherwise goto "review" with feedback`
      *
      * @param targetNode the node to transition to
-     * @return handle for optional `withFeedback` chaining
+     * @return handle for optional `with feedback` chaining
      */
     infix fun goto(targetNode: String): ConditionFeedbackHandle {
         check(elseRules.isEmpty()) { "onScore: only one otherwise arm is allowed" }

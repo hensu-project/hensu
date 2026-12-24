@@ -30,7 +30,7 @@ fun contentPipeline() = workflow("content-pipeline") {
             writes("draft")
             rubric = "content-quality.md"
             onScore {
-                whenScore lessThan 70.0 goto "write" withFeedback   // weak draft: retry with feedback
+                whenScore lessThan 70.0 goto "write" with feedback   // weak draft: retry with feedback
             }
             onSuccess goto "review"
         }

@@ -22,7 +22,7 @@ This document provides a complete reference for the Hensu Kotlin DSL used to def
   - [Else Arm (`otherwise`)](#else-arm-otherwise)
   - [Combining Transition Blocks](#combining-transition-blocks)
   - [Bounded Revise (`revise`)](#bounded-revise-revise)
-  - [Feedback Preservation (`withFeedback`)](#feedback-preservation-withfeedback)
+  - [Feedback Preservation (`with feedback`)](#feedback-preservation-with-feedback)
 - [State Variables (`writes`)](#state-variables-writes)
 - [State Schema](#state-schema)
 - [Engine Variables](#engine-variables)
@@ -629,7 +629,7 @@ node("work") {
 | `lessThan`           | Number                  | Value < operand                                     |
 | `lessThanOrEqual`    | Number                  | Value <= operand                                    |
 
-Each arm ends in `goto "node"` (optionally `withFeedback`) or `revise "producer" retry N otherwise "escalate"` — see [Bounded Revise](#bounded-revise-revise).
+Each arm ends in `goto "node"` (optionally `with feedback`) or `revise "producer" retry N otherwise "escalate"` — see [Bounded Revise](#bounded-revise-revise).
 
 #### Semantics and Validation
 
@@ -674,7 +674,7 @@ See [`docs/cli-tool-execution-security-model.md`](cli-tool-execution-security-mo
 Both `onScore { }` and `onCondition { }` accept one explicit else-arm covering every value no earlier arm matched, so the workflow cannot die with "No valid transition" at runtime:
 
 ```kotlin
-otherwise goto "review"                              // forward, optionally withFeedback
+otherwise goto "review"                              // forward, optionally with feedback
 otherwise revise "draft" retry 3 otherwise "escalate" // bounded backtrack
 ```
 
@@ -799,49 +799,51 @@ onCondition("status") {
 
 The retry budget is namespaced per node and per trigger kind (`approval`, `consensus`, `score`, `condition`), so a node carrying more than one `revise` rule tracks each independently. Counters reset when the node transitions forward (any non-revise move).
 
-Backtracking always forwards the `recommendation` feedback to the producer (see [Feedback Preservation](#feedback-preservation-withfeedback) and [Engine Variables](#engine-variables)) — that is the point of a revise loop. Contrast with `onFailure retry N otherwise` (blind self-loop on application failure, no backtrack, no feedback).
+Backtracking always forwards the `recommendation` feedback to the producer (see [Feedback Preservation](#feedback-preservation-with-feedback) and [Engine Variables](#engine-variables)) — that is the point of a revise loop. Contrast with `onFailure retry N otherwise` (blind self-loop on application failure, no backtrack, no feedback).
 
-### Feedback Preservation (`withFeedback`)
+### Feedback Preservation (`with feedback`)
 
-By default, forward transitions clear all engine variables (`score`, `approved`, `recommendation`) from the state context. Append `withFeedback` to a transition to keep the `recommendation` value so the target node sees evaluation feedback from the previous node.
+By default, forward transitions clear all engine variables (`score`, `approved`, `recommendation`) from the state context. Append `with feedback` to a transition to keep the `recommendation` value so the target node sees evaluation feedback from the previous node.
 
 ```kotlin
 // Score-based: writer sees why it scored low
 onScore {
-    whenScore lessThan 70.0 goto "write" withFeedback
+    whenScore lessThan 70.0 goto "write" with feedback
     whenScore greaterThanOrEqual 70.0 goto "publish"
 }
 
 // Approval-based: rejected node sees reviewer reasoning
-onRejection goto "revise" withFeedback
+onRejection goto "revise" with feedback
 
 // Success: forward feedback to the next node
-onSuccess goto "next" withFeedback
+onSuccess goto "next" with feedback
 ```
 
-`withFeedback` is available on all transition types except `onFailure` (application exceptions produce no agent feedback).
+`with feedback` is available on all transition types except `onFailure` (application exceptions produce no agent feedback). It is an ordinary infix call, so `with` must sit on the same line as the end of the chain it annotates.
+
+The clause keeps feedback; it does not ask for any. A node produces a `recommendation` when it routes on score, approval, or a condition; a parallel node with a `consensus` block produces one from its votes. Marking an edge of any other node passes along whatever feedback that node itself received.
 
 #### With `revise` (bounded retry)
 
-Backtrack transitions from `revise` always preserve recommendation — that is the purpose of retry loops. The `withFeedback` keyword on `revise` itself is accepted as a no-op so users do not need to remember the distinction:
+Backtrack transitions from `revise` always preserve recommendation — that is the purpose of retry loops. The `with feedback` clause on `revise` itself is accepted as a no-op so users do not need to remember the distinction:
 
 ```kotlin
 // These are equivalent — backtrack always preserves feedback
 onRejection revise "write" retry 3 otherwise "escalate"
-onRejection revise "write" withFeedback retry 3 otherwise "escalate"
+onRejection revise "write" with feedback retry 3 otherwise "escalate"
 ```
 
-To preserve feedback on the **escalation** edge (when retries are exhausted), append `withFeedback` after `otherwise`:
+To preserve feedback on the **escalation** edge (when retries are exhausted), append `with feedback` after `otherwise`:
 
 ```kotlin
-onRejection revise "write" retry 3 otherwise "escalate" withFeedback
+onRejection revise "write" retry 3 otherwise "escalate" with feedback
 ```
 
 Both positions are independent and composable:
 
 ```kotlin
-onRejection revise "write" withFeedback retry 3 otherwise "escalate" withFeedback
-// ↑ no-op (backtrack already preserves)    ↑ meaningful (escalation preserves)
+onRejection revise "write" with feedback retry 3 otherwise "escalate" with feedback
+// ↑ no-op (backtrack already preserves)     ↑ meaningful (escalation preserves)
 ```
 
 ### Consensus Transitions (Parallel Nodes)
@@ -855,6 +857,14 @@ onNoConsensus goto "rejected"
 
 ```kotlin
 onNoConsensus revise "draft" retry 3 otherwise "manual-review"
+```
+
+Marked `with feedback`, any of these edges hands the target node the branch votes – each branch's verdict and output, or the judge's reasoning under `JUDGE_DECIDES`:
+
+```kotlin
+onConsensus goto "polish" with feedback
+onNoConsensus goto "rework" with feedback
+onNoConsensus revise "draft" retry 3 otherwise "manual-review" with feedback
 ```
 
 ### Fork Completion Transition
@@ -987,7 +997,7 @@ flowchart TD
 
 ### Feedback reaches the next node automatically
 
-When a `recommendation` value is preserved across a transition (any backtrack `revise`, or a forward move marked [`withFeedback`](#feedback-preservation-withfeedback)), the engine appends it to the target node's prompt as a `### Previous Feedback` section before execution. The producer sees the prior feedback with no prompt changes on your part:
+When a `recommendation` value is preserved across a transition (any backtrack `revise`, or a forward move marked [`with feedback`](#feedback-preservation-with-feedback)), the engine appends it to the target node's prompt as a `### Previous Feedback` section before execution. The producer sees the prior feedback with no prompt changes on your part:
 
 ```kotlin
 node("score-content") {
@@ -1105,7 +1115,7 @@ If the analyst emits `"approved": false` and the reviewer approves, the workflow
 
 **Rejection is not automatically fatal.** A rejection ends the workflow outright only on a node that declares no `onRejection` arm — there, there is nowhere to route it. Declare the arm and the rejection travels through the graph like any other decision, so `onRejection goto "declined"` actually reaches `declined`.
 
-**The reviewer's reason becomes feedback.** On a backtrack, and on any forward transition marked `withFeedback`, the reason is published as `recommendation` and injected into the next node's prompt, overriding the agent's own justification.
+**The reviewer's reason becomes feedback.** On a backtrack, and on any forward transition marked `with feedback`, the reason is published as `recommendation` and injected into the next node's prompt, overriding the agent's own justification.
 
 **Give every verdict somewhere to go.** A review node that declares one approval arm must either declare the other or follow it with a catch-all, or the build fails: a verdict with no matching rule would kill the execution at runtime with `No valid transition`. A trailing `onSuccess` or else-arm absorbs the missing verdict, which builds with a warning rather than an error — the ordering matters, since a catch-all placed *before* the arms would swallow both verdicts instead. A review node with no approval arm at all is valid — rejection is terminal there by design.
 

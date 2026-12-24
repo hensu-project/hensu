@@ -92,7 +92,7 @@ class SubWorkflowNodeBuilder(private val id: String) : BaseNodeBuilder, Transiti
 
     /**
      * Define transition on success. Usage: `onSuccess goto "next_node"` or `onSuccess goto
-     * "next_node" withFeedback`
+     * "next_node" with feedback`
      */
     infix fun onSuccess.goto(targetNode: String): GotoHandle {
         transitionBuilder.addSuccessTransition(targetNode)

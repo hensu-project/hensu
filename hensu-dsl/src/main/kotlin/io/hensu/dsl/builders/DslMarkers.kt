@@ -10,6 +10,7 @@ package io.hensu.dsl.builders
  * - `whenScore greaterThan 80.0 goto "node"` - score-based routing
  * - `onConsensus goto "node"` - parallel consensus reached
  * - `onComplete goto "node"` - fork completion
+ * - `goto "node" with feedback` - transition that preserves the recommendation
  */
 
 /** Marker for workflow start point syntax: `start at "nodeId"`. */
@@ -41,6 +42,15 @@ object onApproval
 
 /** Marker for rejection transition syntax: `onRejection goto "nodeId"`. */
 object onRejection
+
+/**
+ * Operand of the trailing `with feedback` clause: `onSuccess goto "nodeId" with feedback`.
+ *
+ * Kotlin requires a right-hand operand for every infix call, so the clause is spelled as `with`
+ * applied to this keyword rather than as a single trailing word. The clause must start on the same
+ * line as the end of the chain it annotates.
+ */
+object feedback
 
 /**
  * Mixin interface providing standard transition markers for node builders.

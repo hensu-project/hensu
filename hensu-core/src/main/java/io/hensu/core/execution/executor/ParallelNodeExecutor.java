@@ -367,16 +367,14 @@ public class ParallelNodeExecutor implements NodeExecutor<ParallelNode> {
             }
         }
 
-        // On failed consensus, store retry feedback under a node-scoped key for
-        // multi-parallel safety. Formatted to a plain string at write time so the
-        // context only ever holds snapshot-safe values — a raw ConsensusResult would
-        // not survive a checkpoint/restore round-trip between failure and transition.
-        if (!consensusResult.consensusReached()) {
-            String nodeId = state.getCurrentNode();
-            String feedback = formatConsensusFeedback(consensusResult);
-            if (!feedback.isBlank()) {
-                state.getContext().put("consensus_feedback:" + nodeId, feedback);
-            }
+        // Store the vote details under a node-scoped key for multi-parallel safety. Whether
+        // they reach the next node is the matched transition's decision, so they are stored
+        // for either outcome. Formatted to a plain string at write time so the context only
+        // ever holds snapshot-safe values — a raw ConsensusResult would not survive a
+        // checkpoint/restore round-trip between evaluation and transition.
+        String feedback = formatConsensusFeedback(consensusResult);
+        if (!feedback.isBlank()) {
+            state.getContext().put("consensus_feedback:" + state.getCurrentNode(), feedback);
         }
 
         // Build result metadata
@@ -417,13 +415,13 @@ public class ParallelNodeExecutor implements NodeExecutor<ParallelNode> {
                 metadata);
     }
 
-    /// Formats failed-consensus details into a feedback string for the retry round.
+    /// Formats consensus details into a feedback string for the next node.
     ///
     /// For {@link ConsensusStrategy#JUDGE_DECIDES} the judge's reasoning is used
     /// directly; for algorithmic strategies each vote's output is joined with
     /// separator lines.
     ///
-    /// @param cr the failed consensus result, not null
+    /// @param cr the consensus result, not null
     /// @return feedback text, may be blank when no reasoning or votes exist
     private static String formatConsensusFeedback(ConsensusResult cr) {
         if (cr.strategyUsed() == ConsensusStrategy.JUDGE_DECIDES && cr.reasoning() != null) {

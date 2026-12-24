@@ -139,7 +139,12 @@ public final class TransitionPostProcessor implements PostNodeExecutionProcessor
     ///   agent feedback exists, or synthesize it from consensus vote details.
     /// - **Forward with feedback** ({@link TransitionRule#withFeedback()} is true): clear
     ///   routing vars but keep recommendation so the target node sees evaluation context.
+    ///   Leaving a consensus node, the branch votes become the recommendation, whether or not
+    ///   consensus was reached.
     /// - **Forward** (default): clear routing vars and recommendation.
+    ///
+    /// The node-scoped consensus feedback is consumed on every path, so it never outlives the
+    /// transition it describes.
     ///
     /// @param state current workflow state (mutated in place)
     /// @param node the node being transitioned away from
@@ -147,10 +152,11 @@ public final class TransitionPostProcessor implements PostNodeExecutionProcessor
     private void applyTransitionEffects(HensuState state, Node node, TransitionRule rule) {
         String nodeId = state.getCurrentNode();
         Set<String> routingVars = routingVarsFor(node);
+        Object consensusFeedback = state.getContext().remove("consensus_feedback:" + nodeId);
         if (rule instanceof BoundedTransition bt && bt.underBudget(state)) {
             state.incrementRetryCount(bt.namespace(), nodeId);
             switch (rule.retryFeedback()) {
-                case CONSENSUS -> injectConsensusFeedback(state, nodeId);
+                case CONSENSUS -> promoteConsensusFeedback(state, consensusFeedback);
                 case NONE -> state.getContext().remove(EngineVariables.RECOMMENDATION);
                 case RECOMMENDATION -> promoteVerdictReason(state);
             }
@@ -160,6 +166,7 @@ public final class TransitionPostProcessor implements PostNodeExecutionProcessor
         state.resetRetryCounts(nodeId);
         state.getContext().keySet().removeAll(routingVars);
         if (rule.withFeedback()) {
+            promoteConsensusFeedback(state, consensusFeedback);
             promoteVerdictReason(state);
         } else {
             state.getContext().remove(EngineVariables.RECOMMENDATION);
@@ -187,17 +194,16 @@ public final class TransitionPostProcessor implements PostNodeExecutionProcessor
         return vars;
     }
 
-    /// Injects prior-round consensus feedback into the state context so the producer
-    /// agent can see why consensus failed and adjust its output.
+    /// Promotes consensus feedback to {@link EngineVariables#RECOMMENDATION} so the next node
+    /// can see how the branches voted and why.
     ///
-    /// Reads the {@code consensus_feedback:<nodeId>} context key — a pre-formatted,
-    /// snapshot-safe string written by {@code ParallelNodeExecutor} when consensus
-    /// fails — and promotes it to {@link EngineVariables#RECOMMENDATION}.
+    /// The value is the pre-formatted, snapshot-safe string that {@code ParallelNodeExecutor}
+    /// writes under {@code consensus_feedback:<nodeId>}. Nodes without a consensus have none,
+    /// and an absent or blank value leaves the context untouched.
     ///
     /// @param state current workflow state (context is mutated)
-    /// @param nodeId the parallel node whose consensus failed
-    private void injectConsensusFeedback(HensuState state, String nodeId) {
-        Object feedback = state.getContext().remove("consensus_feedback:" + nodeId);
+    /// @param feedback the value taken from the node-scoped key, may be null
+    private void promoteConsensusFeedback(HensuState state, Object feedback) {
         if (feedback instanceof String s && !s.isBlank()) {
             state.getContext().put(EngineVariables.RECOMMENDATION, s);
         }

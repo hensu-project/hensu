@@ -22,6 +22,7 @@ import io.hensu.core.workflow.transition.BoundedTransition;
 import io.hensu.core.workflow.transition.FailureTransition;
 import io.hensu.core.workflow.transition.NoConsensusTransition;
 import io.hensu.core.workflow.transition.SuccessTransition;
+import io.hensu.core.workflow.transition.TransitionRule;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -35,56 +36,12 @@ import org.mockito.ArgumentCaptor;
 
 class WorkflowExecutorParallelTest extends WorkflowExecutorTestBase {
 
-    // — Structured consensus pipeline ————————————————————————————————————
-
-    @ParameterizedTest
-    @MethodSource("majorityConsensusCases")
-    void shouldRouteByMajorityVote(String r1, String r2, String r3, ExitStatus expected)
-            throws Exception {
-        var agent1 = mock(Agent.class);
-        var agent2 = mock(Agent.class);
-        var agent3 = mock(Agent.class);
-        when(agentRegistry.getAgent("reviewer1")).thenReturn(Optional.of(agent1));
-        when(agentRegistry.getAgent("reviewer2")).thenReturn(Optional.of(agent2));
-        when(agentRegistry.getAgent("reviewer3")).thenReturn(Optional.of(agent3));
-        when(agent1.execute(any(), any())).thenReturn(AgentResponse.TextResponse.of(r1));
-        when(agent2.execute(any(), any())).thenReturn(AgentResponse.TextResponse.of(r2));
-        when(agent3.execute(any(), any())).thenReturn(AgentResponse.TextResponse.of(r3));
-
-        var result = executor.execute(buildMajorityWorkflow(), new HashMap<>());
-
-        assertThat(result).isInstanceOf(ExecutionResult.Completed.class);
-        assertThat(((ExecutionResult.Completed) result).getExitStatus()).isEqualTo(expected);
-    }
-
-    static Stream<Arguments> majorityConsensusCases() {
-        return Stream.of(
-                // 2 approve / 1 reject → majority (2 > 1.5) → SUCCESS
-                Arguments.of(
-                        """
-                        {"score": 90, "approved": true, "recommendation": "Good"}""",
-                        """
-                        {"score": 85, "approved": true, "recommendation": "Solid"}""",
-                        """
-                        {"score": 30, "approved": false, "recommendation": "Needs work"}""",
-                        ExitStatus.SUCCESS),
-                // 1 approve / 2 reject → majority rejects → FAILURE
-                Arguments.of(
-                        """
-                        {"score": 90, "approved": true, "recommendation": "Good"}""",
-                        """
-                        {"score": 20, "approved": false, "recommendation": "Bad"}""",
-                        """
-                        {"score": 15, "approved": false, "recommendation": "Bad"}""",
-                        ExitStatus.FAILURE));
-    }
-
     // — Yields merge: the core new feature ———————————————————————————————
 
     @Test
-    void shouldMergeWinnerYieldsIntoContext() throws Exception {
-        // Both branches approve (unanimous) and yield "api_schema".
-        // After consensus, the winning branch's extracted api_schema must be in context.
+    void shouldLetLastDeclaredBranchWinOnSharedYield() throws Exception {
+        // Both branches yield "api_schema". Vote strategies merge every branch in declaration
+        // order, so the last declared value stands however the branches were scheduled.
         var agent1 = mock(Agent.class);
         var agent2 = mock(Agent.class);
         when(agentRegistry.getAgent("a1")).thenReturn(Optional.of(agent1));
@@ -128,9 +85,8 @@ class WorkflowExecutorParallelTest extends WorkflowExecutorTestBase {
 
         var completed = (ExecutionResult.Completed) result;
         assertThat(completed.getExitStatus()).isEqualTo(ExitStatus.SUCCESS);
-        assertThat(completed.getFinalState().getContext()).containsKey("api_schema");
-        assertThat(completed.getFinalState().getContext().get("api_schema").toString())
-                .startsWith("openapi:");
+        assertThat(completed.getFinalState().getContext())
+                .containsEntry("api_schema", "openapi: 3.1");
     }
 
     @Test
@@ -427,50 +383,151 @@ class WorkflowExecutorParallelTest extends WorkflowExecutorTestBase {
         assertThat(prompts.getAllValues().get(1)).contains("Too shallow");
     }
 
-    // — helpers ———————————————————————————————————————————————————————————
+    private static final String VOTE_FEEDBACK = "Cite the source";
+    private static final String JUDGE_REASONING = "Branch b1 argues better";
 
-    private Workflow buildMajorityWorkflow() {
-        var agents =
-                Map.of(
-                        "reviewer1",
-                                AgentConfig.builder()
-                                        .id("reviewer1")
-                                        .role("Reviewer")
-                                        .model("test")
-                                        .build(),
-                        "reviewer2",
-                                AgentConfig.builder()
-                                        .id("reviewer2")
-                                        .role("Reviewer")
-                                        .model("test")
-                                        .build(),
-                        "reviewer3",
-                                AgentConfig.builder()
-                                        .id("reviewer3")
-                                        .role("Reviewer")
-                                        .model("test")
-                                        .build());
+    /// Every edge out of a consensus node hands its feedback on when marked, and only when
+    /// marked: the branch votes, or the judge's reasoning in their place when a judge decides.
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("consensusFeedbackEdges")
+    void shouldCarryFeedbackForwardOnlyOnMarkedConsensusEdges(
+            String edge,
+            ConsensusStrategy strategy,
+            boolean approved,
+            TransitionRule rule,
+            String expectedFeedback)
+            throws Exception {
+        var reviewer = mock(Agent.class);
+        var writer = mock(Agent.class);
+        when(agentRegistry.getAgent("reviewer")).thenReturn(Optional.of(reviewer));
+        when(agentRegistry.getAgent("writer")).thenReturn(Optional.of(writer));
+        when(reviewer.execute(any(), any()))
+                .thenReturn(
+                        AgentResponse.TextResponse.of(
+                                "{\"score\": 50, \"approved\": "
+                                        + approved
+                                        + ", \"recommendation\": \""
+                                        + VOTE_FEEDBACK
+                                        + "\"}"));
+        if (strategy == ConsensusStrategy.JUDGE_DECIDES) {
+            var judge = mock(Agent.class);
+            when(agentRegistry.getAgent("judge")).thenReturn(Optional.of(judge));
+            when(judge.execute(any(), any()))
+                    .thenReturn(
+                            AgentResponse.TextResponse.of(
+                                    "{\"decision\": "
+                                            + approved
+                                            + ", \"winning_branch\": \"b1\", \"reasoning\": \""
+                                            + JUDGE_REASONING
+                                            + "\"}"));
+        }
+        when(writer.execute(any(), any())).thenReturn(AgentResponse.TextResponse.of("done"));
+
         var nodes = new HashMap<String, Node>();
         nodes.put(
-                "parallel",
-                ParallelNode.builder("parallel")
-                        .branch("b1", "reviewer1", "Review this work")
-                        .branch("b2", "reviewer2", "Review this work")
-                        .branch("b3", "reviewer3", "Review this work")
-                        .consensus(null, ConsensusStrategy.MAJORITY_VOTE)
-                        .transitionRules(
-                                List.of(
-                                        new SuccessTransition("success-end"),
-                                        new NoConsensusTransition("failure-end"),
-                                        new FailureTransition("failure-end")))
+                "panel",
+                ParallelNode.builder("panel")
+                        .branch("b1", "reviewer", "Review")
+                        .branch("b2", "reviewer", "Review")
+                        .consensus(
+                                strategy == ConsensusStrategy.JUDGE_DECIDES ? "judge" : null,
+                                strategy)
+                        .transitionRules(List.of(rule))
                         .build());
-        nodes.put("success-end", end("success-end"));
-        nodes.put("failure-end", failEnd("failure-end"));
-        return Workflow.builder()
-                .id("majority-vote")
-                .agents(agents)
-                .nodes(nodes)
-                .startNode("parallel")
-                .build();
+        nodes.put(
+                "next",
+                StandardNode.builder()
+                        .id("next")
+                        .agentId("writer")
+                        .prompt("Polish")
+                        .transitionRules(List.of(new SuccessTransition("end")))
+                        .build());
+        nodes.put("end", end("end"));
+        var workflow =
+                Workflow.builder()
+                        .id("consensus-forward-feedback")
+                        .agents(
+                                Map.of(
+                                        "reviewer",
+                                        AgentConfig.builder()
+                                                .id("reviewer")
+                                                .role("Reviewer")
+                                                .model("test")
+                                                .build(),
+                                        "writer",
+                                        AgentConfig.builder()
+                                                .id("writer")
+                                                .role("Writer")
+                                                .model("test")
+                                                .build()))
+                        .nodes(nodes)
+                        .startNode("panel")
+                        .build();
+
+        var result = executor.execute(workflow, new HashMap<>());
+
+        var prompt = ArgumentCaptor.forClass(String.class);
+        verify(writer).execute(prompt.capture(), any());
+        assertThat(prompt.getValue().contains("### Previous Feedback"))
+                .isEqualTo(expectedFeedback != null);
+        assertThat(prompt.getValue().contains(VOTE_FEEDBACK))
+                .isEqualTo(VOTE_FEEDBACK.equals(expectedFeedback));
+        assertThat(prompt.getValue().contains(JUDGE_REASONING))
+                .isEqualTo(JUDGE_REASONING.equals(expectedFeedback));
+        assertThat(((ExecutionResult.Completed) result).getFinalState().getContext())
+                .doesNotContainKey("consensus_feedback:panel");
+    }
+
+    static Stream<Arguments> consensusFeedbackEdges() {
+        var spent = new NoConsensusTransition("panel");
+        return Stream.of(
+                Arguments.of(
+                        "reached, marked",
+                        ConsensusStrategy.UNANIMOUS,
+                        true,
+                        new SuccessTransition("next", true),
+                        VOTE_FEEDBACK),
+                Arguments.of(
+                        "reached, plain",
+                        ConsensusStrategy.UNANIMOUS,
+                        true,
+                        new SuccessTransition("next"),
+                        null),
+                Arguments.of(
+                        "not reached, marked",
+                        ConsensusStrategy.UNANIMOUS,
+                        false,
+                        new NoConsensusTransition("next", true),
+                        VOTE_FEEDBACK),
+                Arguments.of(
+                        "not reached, plain",
+                        ConsensusStrategy.UNANIMOUS,
+                        false,
+                        new NoConsensusTransition("next"),
+                        null),
+                Arguments.of(
+                        "escalation, marked",
+                        ConsensusStrategy.UNANIMOUS,
+                        false,
+                        new BoundedTransition(spent, "consensus", 1, "next", true),
+                        VOTE_FEEDBACK),
+                Arguments.of(
+                        "escalation, plain",
+                        ConsensusStrategy.UNANIMOUS,
+                        false,
+                        new BoundedTransition(spent, "consensus", 1, "next"),
+                        null),
+                Arguments.of(
+                        "judge approves, marked",
+                        ConsensusStrategy.JUDGE_DECIDES,
+                        true,
+                        new SuccessTransition("next", true),
+                        JUDGE_REASONING),
+                Arguments.of(
+                        "judge rejects, marked",
+                        ConsensusStrategy.JUDGE_DECIDES,
+                        false,
+                        new NoConsensusTransition("next", true),
+                        JUDGE_REASONING));
     }
 }

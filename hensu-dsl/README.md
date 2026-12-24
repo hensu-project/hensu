@@ -128,7 +128,7 @@ hensu-dsl/src/main/kotlin/io/hensu/dsl/
 │   ├── ReviewConfigBuilder.kt    # Human review settings
 │   ├── ObservabilityBuilder.kt   # Logging and tracing config
 │   ├── Models.kt                 # Model constants (CLAUDE_SONNET_4_5, GPT_4O, etc.)
-│   └── DslMarkers.kt             # DSL scope markers
+│   └── DslMarkers.kt             # Infix keywords (`onSuccess`, `with feedback`, …)
 ├── extensions/
 │   └── DslHelpers.kt             # Extension functions for DSL sugar
 ├── parsers/
