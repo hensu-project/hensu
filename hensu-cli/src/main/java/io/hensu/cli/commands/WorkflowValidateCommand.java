@@ -34,7 +34,7 @@ class WorkflowValidateCommand extends WorkflowCommand {
             description =
                     """
                             Sub-workflow to load and validate alongside the root \
-                            (repeatable, resolved from working-dir/workflows/, .kt optional)""")
+                            (repeatable, resolved from working-dir/workflows/, .workflow.kts optional)""")
     private List<String> withNames = List.of();
 
     @Override

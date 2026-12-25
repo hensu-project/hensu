@@ -18,8 +18,8 @@ import picocli.CommandLine.Parameters;
 ///
 /// ### Usage
 /// ```
-/// hensu build my-workflow.kt
-/// hensu build my-workflow.kt -d /path/to/working-dir
+/// hensu build my-workflow.workflow.kts
+/// hensu build my-workflow.workflow.kts -d /path/to/working-dir
 /// ```
 ///
 /// @see WorkflowPushCommand for pushing compiled workflows to the server

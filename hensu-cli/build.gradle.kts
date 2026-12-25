@@ -15,6 +15,10 @@ tasks.test {
     inputs.files(rootProject.fileTree("working-dir") { include("commands.yaml") })
         .withPropertyName("committedCommandCatalog")
         .withPathSensitivity(PathSensitivity.RELATIVE)
+    // ShippedDefaultWorkflowTest resolves the default workflow against the same directory.
+    inputs.files(rootProject.fileTree("working-dir") { include("workflows/*.workflow.kts") })
+        .withPropertyName("committedWorkflows")
+        .withPathSensitivity(PathSensitivity.RELATIVE)
 }
 
 dependencies {

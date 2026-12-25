@@ -4,7 +4,6 @@ import io.hensu.core.review.ReviewConfig
 import io.hensu.core.review.ReviewMode
 import io.hensu.core.rubric.model.ComparisonOperator
 import io.hensu.core.rubric.model.ScoreCondition
-import io.hensu.core.workflow.Workflow
 import io.hensu.core.workflow.node.StandardNode
 import io.hensu.core.workflow.transition.AlwaysTransition
 import io.hensu.core.workflow.transition.ApprovalTransition
@@ -19,7 +18,9 @@ import java.nio.file.Files
 import java.nio.file.Path
 import kotlin.io.path.writeText
 import org.assertj.core.api.Assertions.*
+import org.junit.jupiter.api.DynamicTest
 import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.TestFactory
 import org.junit.jupiter.api.io.TempDir
 
 class KotlinScriptParserTest {
@@ -37,84 +38,82 @@ class KotlinScriptParserTest {
 
         val kotlinContent =
             """
-            fun example() {
-                val workflow = workflow("ExampleWorkflow") {
-                    description = "Example workflow"
-                    version = "1.0.0"
+            workflow("ExampleWorkflow") {
+                description = "Example workflow"
+                version = "1.0.0"
 
-                    agents {
-                        agent("reviewer") {
-                            role = "Code Reviewer"
-                            model = Models.CLAUDE_SONNET_4_5
-                            temperature = 0.3
+                agents {
+                    agent("reviewer") {
+                        role = "Code Reviewer"
+                        model = Models.CLAUDE_SONNET_4_5
+                        temperature = 0.3
+                    }
+
+                    agent("fixer") {
+                        role = "Code Fixer"
+                        model = Models.GPT_4
+                        temperature = 0.7
+                    }
+                }
+
+                state {
+                    input("code",    VarType.STRING)
+                    variable("review",  VarType.STRING, "code review findings and suggestions")
+                    variable("verdict", VarType.STRING, "final verdict after quality check")
+                }
+
+                graph {
+                    start at "review"
+
+                    node("review") {
+                        agent = "reviewer"
+                        prompt = "Review this code: {code}"
+                        writes("review")
+                        onSuccess goto "quality-check"
+                        onFailure retry 2 otherwise "reject"
+                        review(ReviewMode.OPTIONAL)
+                    }
+
+                    node("quality-check") {
+                        agent = "reviewer"
+                        prompt = "Check quality of the review: {review}"
+                        writes("verdict")
+                        onScore {
+                            whenScore greaterThanOrEqual 90.0 goto "excellent"
+                            whenScore `in` 70.0..89.0 goto "good"
+                            whenScore `in` 50.0..69.0 goto "needs-work"
+                            whenScore lessThan 50.0 goto "reject"
                         }
-
-                        agent("fixer") {
-                            role = "Code Fixer"
-                            model = Models.GPT_4
-                            temperature = 0.7
+                        review {
+                            mode = ReviewMode.REQUIRED
+                            allowBacktrack = true
+                            allowEdit = true
                         }
                     }
 
-                    state {
-                        input("code",    VarType.STRING)
-                        variable("review",  VarType.STRING, "code review findings and suggestions")
-                        variable("verdict", VarType.STRING, "final verdict after quality check")
+                    node("final-check") {
+                        agent = "reviewer"
+                        prompt = "Final check: {verdict}"
+                        writes("verdict")
+                        onSuccess goto "approve"
+                        review {
+                            mode = ReviewMode.REQUIRED
+                            allowBacktrack = true
+                            allowEdit = false
+                        }
                     }
 
-                    graph {
-                        start at "review"
-
-                        node("review") {
-                            agent = "reviewer"
-                            prompt = "Review this code: {code}"
-                            writes("review")
-                            onSuccess goto "quality-check"
-                            onFailure retry 2 otherwise "reject"
-                            review(ReviewMode.OPTIONAL)
-                        }
-
-                        node("quality-check") {
-                            agent = "reviewer"
-                            prompt = "Check quality of the review: {review}"
-                            writes("verdict")
-                            onScore {
-                                whenScore greaterThanOrEqual 90.0 goto "excellent"
-                                whenScore `in` 70.0..89.0 goto "good"
-                                whenScore `in` 50.0..69.0 goto "needs-work"
-                                whenScore lessThan 50.0 goto "reject"
-                            }
-                            review {
-                                mode = ReviewMode.REQUIRED
-                                allowBacktrack = true
-                                allowEdit = true
-                            }
-                        }
-
-                        node("final-check") {
-                            agent = "reviewer"
-                            prompt = "Final check: {verdict}"
-                            writes("verdict")
-                            onSuccess goto "approve"
-                            review {
-                                mode = ReviewMode.REQUIRED
-                                allowBacktrack = true
-                                allowEdit = false
-                            }
-                        }
-
-                        end("approve", ExitStatus.SUCCESS)
-                        end("excellent", ExitStatus.SUCCESS)
-                        end("good", ExitStatus.SUCCESS)
-                        end("needs-work")
-                        end("reject", ExitStatus.FAILURE)
-                    }
+                    end("approve", ExitStatus.SUCCESS)
+                    end("excellent", ExitStatus.SUCCESS)
+                    end("good", ExitStatus.SUCCESS)
+                    end("needs-work")
+                    end("reject", ExitStatus.FAILURE)
                 }
             }
         """
                 .trimIndent()
 
-        val workflowFile = tempDir.resolve("workflows/example.kt")
+        val workflowFile = tempDir.resolve("workflows/example.workflow.kts")
         workflowFile.writeText(kotlinContent)
 
         val workingDir = WorkingDirectory.of(tempDir)
@@ -186,41 +185,39 @@ class KotlinScriptParserTest {
 
         val brokenContent =
             """
-            fun broken() {
-                val workflow = workflow("BrokenRefs") {
-                    description = "Has dangling goto"
-                    version = "1.0.0"
+            workflow("BrokenRefs") {
+                description = "Has dangling goto"
+                version = "1.0.0"
 
-                    agents {
-                        agent("worker") {
-                            role = "Worker"
-                            model = Models.GPT_4
-                            temperature = 0.5
-                        }
+                agents {
+                    agent("worker") {
+                        role = "Worker"
+                        model = Models.GPT_4
+                        temperature = 0.5
+                    }
+                }
+
+                state {
+                    variable("output", VarType.STRING, "result")
+                }
+
+                graph {
+                    start at "step-one"
+
+                    node("step-one") {
+                        agent = "worker"
+                        prompt = "Do work"
+                        writes("output")
+                        onSuccess goto "nonexistent-node"
                     }
 
-                    state {
-                        variable("output", VarType.STRING, "result")
-                    }
-
-                    graph {
-                        start at "step-one"
-
-                        node("step-one") {
-                            agent = "worker"
-                            prompt = "Do work"
-                            writes("output")
-                            onSuccess goto "nonexistent-node"
-                        }
-
-                        end("done", ExitStatus.SUCCESS)
-                    }
+                    end("done", ExitStatus.SUCCESS)
                 }
             }
         """
                 .trimIndent()
 
-        val workflowFile = tempDir.resolve("workflows/broken.kt")
+        val workflowFile = tempDir.resolve("workflows/broken.workflow.kts")
         workflowFile.writeText(brokenContent)
 
         val workingDir = WorkingDirectory.of(tempDir)
@@ -242,7 +239,7 @@ class KotlinScriptParserTest {
         // The prompt mentions the clause to prove script text is never rewritten.
         val content =
             """
-            fun feedbackEdges() = workflow("FeedbackEdges") {
+            workflow("FeedbackEdges") {
                 agents {
                     agent("worker") {
                         role = "Worker"
@@ -346,56 +343,83 @@ class KotlinScriptParserTest {
             )
     }
 
-    private val promptWithImport = "Fix this:\nimport os\nprint(1)"
-
-    /** File-header import, `VarType`, `Duration`, and a prompt line that looks like an import. */
-    private val headerImportScript =
-        """
-        // header comment
-        import java.util.Locale
-
-        fun imports() = workflow("Imports") {
-            description = "x".uppercase(Locale.ROOT) + Duration.ofSeconds(1).seconds
-            agents {
-                agent("worker") {
-                    role = "Worker"
-                    model = Models.GPT_4
+    @Test
+    fun `workflow wrapped in a function is rejected with a hint`() {
+        val wrapped =
+            """
+            fun wrapped() = workflow("Wrapped") {
+                graph {
+                    start at "done"
+                    end("done")
                 }
             }
-            state { variable("fix", VarType.STRING, "the fix") }
-            graph {
-                start at "fix"
-                node("fix") {
-                    agent = "worker"
-                    prompt = ${"\"\"\""}Fix this:
-import os
-print(1)${"\"\"\""}
-                    writes("fix")
-                    onSuccess goto "done" with feedback
+            """
+                .trimIndent()
+
+        assertThatThrownBy { kotlinParser.parse(wrapped, WorkingDirectory.of(tempDir)) }
+            .isInstanceOf(IllegalStateException::class.java)
+            .hasMessageContaining("at the top level, not inside a function")
+    }
+
+    @Test
+    fun `IDE discovery marker names the script definition`() {
+        // IntelliJ finds the definition only through this resource, so renaming or moving the class
+        // without the marker would break editor support with no compile error.
+        val marker = "META-INF/kotlin/script/templates/${WorkflowScript::class.java.name}.classname"
+
+        assertThat(javaClass.classLoader.getResource(marker)).isNotNull()
+    }
+
+    /** What each committed negative fixture must be refused for, keyed by its workflow name. */
+    private val invalidWorkflowRefusals =
+        mapOf(
+            "invalid/invalid-approval-arms.workflow.kts" to
+                "declares an approval arm but no 'onRejection' transition",
+            "invalid/invalid-capability-gap-writes.workflow.kts" to
+                "Node 'announce': writes field '_capability_gaps' is written by the engine",
+            "invalid/invalid-reserved-condition.workflow.kts" to
+                "onCondition(\"approved\"): 'approved' is a reserved engine variable",
+            "invalid/invalid-reserved-writes.workflow.kts" to
+                "Node 'assess': writes field 'approved' is a reserved engine variable",
+            "invalid/invalid-subworkflow-gap-writes.workflow.kts" to
+                "subWorkflow('delegate'): writes field '_capability_gaps' is written by the engine",
+        )
+
+    @TestFactory
+    fun `committed workflows compile`(): List<DynamicTest> {
+        val roots =
+            listOf("working-dir", "integrations/spring-reference-client/working-dir").map {
+                Path.of(System.getProperty("hensu.test.repo-root"), it)
+            }
+        return roots.flatMap { root ->
+            val workingDir = WorkingDirectory.of(root)
+            val names =
+                Files.walk(workingDir.workflowsDir).use { files ->
+                    files
+                        .filter { it.toString().endsWith(WorkingDirectory.WORKFLOW_EXTENSION) }
+                        .map { workingDir.workflowsDir.relativize(it).toString() }
+                        .sorted()
+                        .toList()
                 }
-                end("done")
+            assertThat(names).isNotEmpty()
+            names.map { name ->
+                DynamicTest.dynamicTest(name) {
+                    if (name.startsWith("invalid/")) {
+                        // The cause is asserted because every exception a script throws surfaces
+                        // as "Script execution error", including ones unrelated to the fixture.
+                        val refusal = invalidWorkflowRefusals[name]
+                        assertThat(refusal)
+                            .describedAs("expected refusal of %s in invalidWorkflowRefusals", name)
+                            .isNotNull()
+                        assertThatThrownBy { kotlinParser.parse(workingDir, name) }
+                            .hasMessage("Script execution error")
+                            .cause()
+                            .hasMessageContaining(refusal)
+                    } else {
+                        assertThat(kotlinParser.parse(workingDir, name).nodes).isNotEmpty()
+                    }
+                }
             }
         }
-        """
-
-    private fun assertHeaderImportWorkflow(workflow: Workflow) {
-        val node = workflow.nodes["fix"] as StandardNode
-        assertThat(node.prompt).isEqualTo(promptWithImport)
-        assertThat(node.transitionRules).containsExactly(SuccessTransition("done", true))
-        assertThat(workflow.metadata.description).isEqualTo("X1")
-    }
-
-    @Test
-    fun `header imports resolve and import lines inside a prompt survive`() {
-        assertHeaderImportWorkflow(
-            kotlinParser.parse(headerImportScript, WorkingDirectory.of(tempDir))
-        )
-    }
-
-    @Test
-    fun `JSR-223 fallback sees the same imports as the direct path`() {
-        assertHeaderImportWorkflow(
-            kotlinParser.parseViaJsr223(headerImportScript, WorkingDirectory.of(tempDir))
-        )
     }
 }

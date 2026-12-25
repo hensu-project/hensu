@@ -14,7 +14,7 @@ import kotlin.io.path.readText
  * Expected structure:
  * ```
  * working-dir/
- * ├── workflows/       # Workflow definitions (.kt files)
+ * ├── workflows/       # Workflow definitions (.workflow.kts files)
  * │   └── custom/      # Optional subdirectories
  * ├── prompts/         # Prompt templates (.md files)
  * │   └── custom/      # Optional subdirectories
@@ -34,6 +34,9 @@ import kotlin.io.path.readText
  */
 class WorkingDirectory(private val root: Path) {
     companion object {
+        /** File extension of workflow definitions, without the leading dot. */
+        const val WORKFLOW_EXTENSION: String = "workflow.kts"
+
         /** Subdirectory name for workflow definitions. */
         const val WORKFLOWS_DIR: String = "workflows"
 
@@ -89,16 +92,19 @@ class WorkingDirectory(private val root: Path) {
     /**
      * Resolves a workflow file path from the workflows directory.
      *
-     * Automatically appends `.kt` extension if not present. Supports relative paths within the
-     * workflows directory (e.g., `regression/regression-capability-gap`), so a deployment may keep
-     * its test fixtures in subdirectories without them being mistaken for examples.
+     * Automatically appends the `.workflow.kts` extension if not present. Supports relative paths
+     * within the workflows directory (e.g., `regression/regression-capability-gap`), so a
+     * deployment may keep its test fixtures in subdirectories without them being mistaken for
+     * examples.
      *
-     * @param name workflow name or relative path (with or without .kt extension), not null
+     * @param name workflow name or relative path (with or without the .workflow.kts extension), not
+     *   null
      * @return absolute path to the workflow file, never null
      * @throws IllegalArgumentException if the workflow file does not exist
      */
     fun resolveWorkflow(name: String): Path {
-        val fileName = if (name.endsWith(".kt")) name else "$name.kt"
+        val suffix = ".$WORKFLOW_EXTENSION"
+        val fileName = if (name.endsWith(suffix)) name else "$name$suffix"
         val path = workflowsDir.resolve(fileName)
         require(path.exists()) { "Workflow not found: $path" }
         return path

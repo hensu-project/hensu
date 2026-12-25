@@ -6,7 +6,7 @@ import jakarta.enterprise.inject.Produces;
 
 /// CDI producer for the Kotlin DSL workflow parser.
 ///
-/// Creates a singleton instance of {@link KotlinScriptParser} for parsing `.kt` workflow files.
+/// Creates a singleton instance of {@link KotlinScriptParser} for parsing `.workflow.kts` files.
 /// The parser compiles Kotlin scripts using the embedded Kotlin compiler.
 ///
 /// @implNote Application-scoped for performance; parser initialization is expensive.

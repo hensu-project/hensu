@@ -7,7 +7,7 @@ Kotlin DSL for defining AI agent workflows with type-safe builders.
 The `hensu-dsl` module provides:
 
 - **Kotlin DSL** - Type-safe workflow definitions with `workflow { }` builder syntax
-- **Kotlin Script Parser** - Compiles `.kt` workflow files at runtime via embedded Kotlin compiler
+- **Kotlin Script Parser** - Compiles `.workflow.kts` files at runtime via embedded Kotlin compiler
 - **Simple Runner** - Standalone workflow execution for development and testing
 - **Working Directory** - Convention-based file resolution for rubrics and resources
 
@@ -16,7 +16,7 @@ The `hensu-dsl` module provides:
 ### Define a Workflow
 
 ```kotlin
-fun myWorkflow() = workflow("ContentPipeline") {
+workflow("ContentPipeline") {
     state {
         input("topic", VarType.STRING)
         variable("article", VarType.STRING, "the full written article text")
@@ -64,7 +64,7 @@ fun myWorkflow() = workflow("ContentPipeline") {
 
 ```bash
 # Via Gradle task
-./gradlew hensu-dsl:runWorkflow -Pworkflow=path/to/workflow.kt -Pargs="--stub --verbose"
+./gradlew hensu-dsl:runWorkflow -PworkingDir=working-dir -Pworkflow=my-workflow -Pargs="--stub --verbose"
 
 # Via CLI (recommended)
 hensu run my-workflow -d working-dir
@@ -102,7 +102,7 @@ See [DSL Reference](../docs/dsl-reference.md) for the complete syntax reference 
 
 ```
 hensu-dsl/src/main/kotlin/io/hensu/dsl/
-├── HensuDSL.kt                   # Top-level `workflow { }` entry point
+├── HensuDSL.kt                   # `workflow(name, workingDirectory) { }` for Kotlin code
 ├── WorkingDirectory.kt            # Convention-based file resolution
 ├── builders/
 │   ├── WorkflowBuilder.kt        # Root workflow builder
@@ -132,12 +132,17 @@ hensu-dsl/src/main/kotlin/io/hensu/dsl/
 ├── extensions/
 │   └── DslHelpers.kt             # Extension functions for DSL sugar
 ├── parsers/
-│   └── KotlinScriptParser.kt     # .kt file → Workflow compilation
+│   ├── KotlinScriptParser.kt     # .workflow.kts file → Workflow compilation
+│   └── WorkflowScript.kt         # Script definition shared by the parser and the IDE
 ├── runners/
 │   └── SimpleRunner.kt           # Standalone execution entry point
 └── internal/
     └── DSLContext.kt             # Internal DSL state management
 ```
+
+IntelliJ finds `WorkflowScript` through an empty marker file named after its fully qualified class name:
+`src/main/resources/META-INF/kotlin/script/templates/io.hensu.dsl.parsers.WorkflowScript.classname`.
+Rename the file together with the class.
 
 ## Key Concepts
 
@@ -147,7 +152,7 @@ The DSL module contains the Kotlin compiler — this runs on the **client** (CLI
 flow:
 
 ```
-workflow.kt → KotlinScriptParser → Workflow object → JSON (via hensu-serialization) → Server
+my.workflow.kts → KotlinScriptParser → Workflow object → JSON (via hensu-serialization) → Server
 ```
 
 The server receives pre-compiled JSON and has no Kotlin compiler dependency.
@@ -159,7 +164,7 @@ Workflows reference external files (rubrics, resources) relative to a working di
 ```bash
 working-dir/
 ├── workflows/
-│   └── my-workflow.kt
+│   └── my-workflow.workflow.kts
 ├── prompts/
 │   └── agent-prompt.md
 ├── rubrics/
@@ -200,5 +205,5 @@ The `Models` object provides constants for supported AI models:
 
 - **hensu-core** - Core workflow data model and execution engine
 - **Kotlin Stdlib + Reflect** - Kotlin standard library
-- **Kotlin Scripting** - Runtime `.kt` file compilation (2.3.0)
+- **Kotlin Scripting** - Runtime `.workflow.kts` compilation (2.3.0)
 - **Kotlin Compiler Embeddable** - Embedded Kotlin compiler

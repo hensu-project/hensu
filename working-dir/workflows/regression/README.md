@@ -12,7 +12,7 @@ hensu run regression/regression-capability-gap -d working-dir --no-daemon -c '{"
 Every workflow here **must build and run**. The opposite case — a workflow that must fail to build —
 lives in [`../invalid/`](../invalid/README.md).
 
-`review-arms-permitted.kt` carries no `regression-` prefix because it is a positive build check
+`review-arms-permitted.workflow.kts` carries no `regression-` prefix because it is a positive build check
 rather than a behaviour regression: it asserts that the review shapes the validator *permits* still
 compile. It is a fixture all the same, which is why it is here.
 
@@ -21,7 +21,7 @@ path end to end, so a manual smoke plan has something fixed to run. The `smoke-m
 belong to [`manual-test-plan-mcp-http.md`](../../../docs/manual-test-plan-mcp-http.md), with
 `../../mcp-servers/http-fixture-server.py` as their loopback witness, and are reused by
 [`manual-test-plan-mcp-relay-pr1.md`](../../../docs/manual-test-plan-mcp-relay-pr1.md). That plan adds
-`smoke-mcp-stdio-echo.kt`, the stdio counterpart, with `../../mcp-servers/fixture-echo-server.py` as
+`smoke-mcp-stdio-echo.workflow.kts`, the stdio counterpart, with `../../mcp-servers/fixture-echo-server.py` as
 its witness.
 
 Most are exercised from a manual test plan under [`docs/`](../../../docs), which records the observed

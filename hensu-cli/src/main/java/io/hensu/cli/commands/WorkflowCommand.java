@@ -66,7 +66,7 @@ public abstract class WorkflowCommand extends HensuCommand {
     /// Resolves the workflow name using CLI argument or config default, then parses
     /// the Kotlin DSL file using {@link KotlinScriptParser}.
     ///
-    /// @param workflowName workflow name (with or without `.kt` extension), may be null
+    /// @param workflowName workflow name (with or without `.workflow.kts` extension), may be null
     /// @return parsed workflow definition, never null
     /// @throws UnsupportedWorkflowException if workflow name is not specified and
     /// no default configured

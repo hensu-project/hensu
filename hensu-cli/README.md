@@ -234,7 +234,7 @@ hensu run parent --with child-a --with child-b -d ./my-project
 
 Under the hood:
 
-- Each `--with <name>` resolves to `workflows/<name>.kt` in the working directory. A name may carry a
+- Each `--with <name>` resolves to `workflows/<name>.workflow.kts` in the working directory. A name may carry a
   relative path, so a workflow kept in a subdirectory is named as `subdir/name`.
 - The root plus all `--with` workflows are registered under the CLI tenant
   (`SubWorkflowLoader.CLI_TENANT`) so `SubWorkflowNodeExecutor` can resolve children at runtime.
@@ -577,7 +577,7 @@ hensu.server.token=
 # Default working directory (overridden by -d on any command)
 hensu.working.dir=
 
-# Default workflow file (overridden by positional argument on run/validate/etc.)
+# Default workflow name, relative to workflows/ (overridden by positional argument on run/validate/etc.)
 hensu.workflow.file=
 ```
 

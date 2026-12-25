@@ -42,7 +42,7 @@ class WorkflowVisualizeCommand extends WorkflowCommand {
             description =
                     """
                             Sub-workflow to load alongside the root \
-                            (repeatable, resolved from working-dir/workflows/, .kt optional)""")
+                            (repeatable, resolved from working-dir/workflows/, .workflow.kts optional)""")
     private List<String> withNames = List.of();
 
     @Inject WorkflowVisualizer visualizer;

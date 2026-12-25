@@ -117,7 +117,7 @@ token's `groups` claim. The token must therefore carry both groups.
 
 ```
 workflow/
-  risk-assessment.kt          DSL workflow — push via hensu CLI
+  risk-assessment.workflow.kts          DSL workflow — push via hensu CLI
 src/main/java/io/hensu/integrations/springclient/
   config/
     HensuProperties.java      @ConfigurationProperties(prefix="hensu")

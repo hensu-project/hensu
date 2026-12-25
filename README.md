@@ -41,7 +41,7 @@ scorer's feedback. A reviewer agent then approves the article or returns it for 
 three times, before the run fails cleanly instead of looping forever.
 
 ```kotlin
-fun contentPipeline() = workflow("content-pipeline") {
+workflow("content-pipeline") {
     description = "Two-agent content pipeline: writer drafts, reviewer approves or loops back"
     version = "1.0.0"
 
@@ -83,7 +83,7 @@ fun contentPipeline() = workflow("content-pipeline") {
 }
 ```
 
-That is `working-dir/workflows/content-pipeline.kt` in this repository, minus its file header. The
+That is `working-dir/workflows/content-pipeline.workflow.kts` in this repository, minus its file header. The
 [DSL Reference](docs/dsl-reference.md) covers condition-based routing (`onCondition`, for bounded
 self-revising work loops), tool-equipped agents, parallel branches, consensus, fork/join, and
 sub-workflows.
@@ -157,7 +157,7 @@ Its `working-dir/` is a complete example project. The parts that matter:
 ```
 working-dir/
 ├── workflows/                  # Kotlin DSL workflow definitions
-│   └── content-pipeline.kt
+│   └── content-pipeline.workflow.kts
 ├── prompts/                    # agent prompt templates
 ├── rubrics/                    # markdown scoring criteria
 │   └── content-quality.md
@@ -360,7 +360,7 @@ flowchart LR
 | Module                                                     | Role                                                                                                                                                                                                                         |
 |:-----------------------------------------------------------|:-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
 | **[hensu-core](hensu-core/README.md)**                     | Pure Java execution engine. State transitions, rubric evaluation, agent interactions. Zero external dependencies.                                                                                                            |
-| **[hensu-dsl](hensu-dsl/README.md)**                       | Kotlin DSL that compiles `.kt` files into versioned Workflow Definitions (JSON).                                                                                                                                             |
+| **[hensu-dsl](hensu-dsl/README.md)**                       | Kotlin DSL that compiles `.workflow.kts` files into versioned Workflow Definitions (JSON).                                                                                                                                             |
 | **[hensu-cli](hensu-cli/README.md)**                       | Local execution runtime and workflow tooling: `run`, `validate`, `visualize`, `build`, `push`/`pull`/`delete`/`list`, plus `daemon`, `ps`, `attach`, `cancel`, and `credentials`. Runs catalog commands under an OS sandbox. |
 | **[hensu-server](hensu-server/README.md)**                 | Multi-tenant GraalVM native server. Tenant relays pull MCP tool calls from any node. SSE execution event streaming.                                                                                                          |
 | **[hensu-serialization](hensu-serialization/README.md)**   | Jackson-based JSON serialization shared by the CLI and server.                                                                                                                                                               |

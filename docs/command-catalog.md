@@ -725,7 +725,7 @@ contributes nothing rather than falling through to an unauthenticated call.
 Two servers that both publish `search` collide, and the first one declared wins the name while the
 run reports which one lost it. A `prefix:` on either keeps both: it is prepended verbatim, so
 `prefix: "acme_"` publishes `acme_search`, and the agent calls that name. Adding one later means
-renaming tools that committed workflow `.kt` files already reference, so it is cheaper to declare
+renaming tools that committed `.workflow.kts` files already reference, so it is cheaper to declare
 it when the second server arrives than after.
 
 ### `tools:` decides which of a server's tools are published

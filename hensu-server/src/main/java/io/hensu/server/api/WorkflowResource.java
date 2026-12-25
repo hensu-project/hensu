@@ -37,7 +37,7 @@ import org.jboss.logging.Logger;
 /// ### Usage Pattern
 /// CLI compiles Kotlin DSL to JSON and pushes to server:
 /// ```
-/// hensu push workflow.kt  → POST /api/v1/workflows
+/// hensu push my-workflow  → POST /api/v1/workflows
 /// hensu pull <id>         → GET /api/v1/workflows/{id}
 /// hensu list              → GET /api/v1/workflows
 /// hensu delete <id>       → DELETE /api/v1/workflows/{id}
