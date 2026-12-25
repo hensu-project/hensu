@@ -2,23 +2,24 @@ package io.hensu.dsl.parsers
 
 import io.hensu.core.workflow.Workflow
 import io.hensu.dsl.WorkingDirectory
-import javax.script.ScriptEngineManager
-import kotlin.io.path.readText
-import kotlin.script.experimental.api.*
+import io.hensu.dsl.internal.DSLContext
+import kotlin.script.experimental.api.EvaluationResult
+import kotlin.script.experimental.api.ResultValue
+import kotlin.script.experimental.api.ResultWithDiagnostics
+import kotlin.script.experimental.api.ScriptDiagnostic
+import kotlin.script.experimental.api.ScriptEvaluationConfiguration
+import kotlin.script.experimental.api.SourceCode
+import kotlin.script.experimental.api.implicitReceivers
 import kotlin.script.experimental.host.toScriptSource
-import kotlin.script.experimental.jvm.dependenciesFromCurrentContext
-import kotlin.script.experimental.jvm.jvm
 import kotlin.script.experimental.jvmhost.BasicJvmScriptingHost
 
 /**
  * Parser for Kotlin DSL workflow scripts.
  *
- * Compiles and evaluates `.kt` workflow definition files into [Workflow] instances. Supports both
- * direct Kotlin scripting (preferred) and JSR-223 fallback for environments with classloader
- * restrictions (e.g., Quarkus).
+ * Compiles and evaluates `.workflow.kts` files into [Workflow] instances. A script is compiled
+ * exactly as written, against the configuration that the IDE also uses.
  *
- * Thread-safety: This class is thread-safe. The companion object maintains shared state for JSR-223
- * detection, protected by volatile access.
+ * Thread-safety: This class is thread-safe. Every parse evaluates in its own [DSLContext].
  *
  * Example:
  * ```kotlin
@@ -28,33 +29,9 @@ import kotlin.script.experimental.jvmhost.BasicJvmScriptingHost
  * ```
  *
  * @see WorkingDirectory for directory structure requirements
- * @see io.hensu.dsl.internal.DSLContext for script execution context
+ * @see WorkflowScriptCompilationConfiguration for the receiver and imports a script sees
  */
 class KotlinScriptParser {
-
-    companion object {
-        /**
-         * Flag to track if JSR-223 should be used (for Quarkus compatibility).
-         *
-         * Once determined, this value is cached to avoid repeated detection overhead. Volatile
-         * ensures visibility across threads.
-         */
-        @Volatile private var useJsr223: Boolean? = null
-
-        /** Imports every workflow script sees, whichever scripting host evaluates it. */
-        private val SCRIPT_IMPORTS =
-            listOf(
-                "io.hensu.dsl.internal.DSLContext",
-                "io.hensu.dsl.WorkingDirectory",
-                "io.hensu.dsl.builders.*",
-                "io.hensu.core.workflow.state.VarType",
-                "io.hensu.core.review.ReviewMode",
-                "io.hensu.core.execution.result.ExitStatus",
-                "io.hensu.core.workflow.node.MergeStrategy",
-                "io.hensu.core.execution.parallel.ConsensusStrategy",
-                "java.time.Duration",
-            )
-    }
 
     /**
      * Parses a workflow by name from a working directory.
@@ -62,242 +39,56 @@ class KotlinScriptParser {
      * Resolves the workflow file from `workingDirectory/workflows/` and compiles it.
      *
      * @param workingDirectory the structured working directory, not null
-     * @param workflowName name of the workflow (with or without .kt extension), not null
+     * @param workflowName name of the workflow (with or without the .workflow.kts extension), not
+     *   null
      * @return parsed [Workflow] instance, never null
      * @throws IllegalArgumentException if the workflow file does not exist
-     * @throws IllegalStateException if parsing or compilation fails
+     * @throws IllegalStateException if compilation or evaluation fails, or the script defines no
+     *   workflow
      */
-    fun parse(workingDirectory: WorkingDirectory, workflowName: String): Workflow {
-        val workflowPath = workingDirectory.resolveWorkflow(workflowName)
-        val scriptContent = workflowPath.readText()
-        return parse(scriptContent, workingDirectory)
-    }
+    fun parse(workingDirectory: WorkingDirectory, workflowName: String): Workflow =
+        evaluate(
+            workingDirectory.resolveWorkflow(workflowName).toFile().toScriptSource(),
+            workingDirectory,
+        )
 
     /**
      * Parses workflow script content with a specified working directory.
      *
-     * Attempts direct Kotlin scripting first, falling back to JSR-223 if module errors are detected
-     * (common in Quarkus and other restricted environments).
-     *
      * @param scriptContent the Kotlin script source code, not null
      * @param workingDirectory base directory for prompt and rubric resolution, not null
      * @return parsed [Workflow] instance, never null
-     * @throws IllegalStateException if parsing fails or script doesn't return a Workflow
+     * @throws IllegalStateException if compilation or evaluation fails, or the script defines no
+     *   workflow
      */
-    fun parse(scriptContent: String, workingDirectory: WorkingDirectory): Workflow {
-        // If we've already determined JSR-223 works, use it directly
-        if (useJsr223 == true) {
-            return parseViaJsr223(scriptContent, workingDirectory)
-        }
+    fun parse(scriptContent: String, workingDirectory: WorkingDirectory): Workflow =
+        evaluate(
+            scriptContent.toScriptSource("script.${WorkingDirectory.WORKFLOW_EXTENSION}"),
+            workingDirectory,
+        )
 
-        // First try direct compilation (works in normal JVM, tests, etc.)
-        return try {
-            parseDirectly(scriptContent, workingDirectory)
-        } catch (e: IllegalStateException) {
-            // If we get module errors, it's likely Quarkus - try JSR-223
-            if (
-                e.message?.contains("Module") == true && e.message?.contains("module graph") == true
-            ) {
-                try {
-                    val result = parseViaJsr223(scriptContent, workingDirectory)
-                    useJsr223 = true // Remember that JSR-223 works
-                    result
-                } catch (jsr223Error: Exception) {
-                    // JSR-223 also failed, show helpful message
-                    useJsr223 = false
-                    throw IllegalStateException(
-                        """
-                        |Kotlin scripting failed in this environment.
-                        |
-                        |WORKAROUND: Use the Gradle task to run workflows directly:
-                        |  ./gradlew hensu-dsl:runWorkflow -Pworkflow=<path/to/workflow.kt>
-                        |
-                        |Original error: ${e.message}
-                        |JSR-223 error: ${jsr223Error.message}
-                        """
-                            .trimMargin(),
-                        e,
-                    )
-                }
-            } else {
-                throw e
-            }
-        }
-    }
-
-    /**
-     * Direct parsing using embedded Kotlin scripting. Works in normal JVM environments but may fail
-     * in Quarkus due to classloader issues.
-     */
-    private fun parseDirectly(scriptContent: String, workingDirectory: WorkingDirectory): Workflow {
-        val workflowScript = extractWorkflowContent(scriptContent)
-        val executableScript = buildExecutableScript(workflowScript, workingDirectory)
-
-        val compilationConfiguration = ScriptCompilationConfiguration {
-            jvm { dependenciesFromCurrentContext(wholeClasspath = true) }
-        }
-
-        val scriptingHost = BasicJvmScriptingHost()
+    private fun evaluate(script: SourceCode, workingDirectory: WorkingDirectory): Workflow {
+        val context = DSLContext(workingDirectory)
+        // The configuration is passed directly rather than through `evalWithTemplate`, which loads
+        // the definition class by name from the class loader of the Kotlin scripting jars. In
+        // `quarkusDev` that loader cannot see application classes.
         val result =
-            scriptingHost.eval(
-                executableScript.toScriptSource("workflow.kts"),
-                compilationConfiguration,
-                null,
-            )
-
-        return extractWorkflowFromResult(result)
-    }
-
-    /**
-     * Parse using JSR-223 scripting API. Used as fallback in restricted classloader environments
-     * (e.g., Quarkus).
-     */
-    internal fun parseViaJsr223(
-        scriptContent: String,
-        workingDirectory: WorkingDirectory,
-    ): Workflow {
-        val workflowScript = extractWorkflowContent(scriptContent)
-        val executableScript = buildExecutableScript(workflowScript, workingDirectory)
-
-        val engineManager = ScriptEngineManager(this::class.java.classLoader)
-        val engine =
-            engineManager.getEngineByExtension("kts")
-                ?: throw IllegalStateException(
-                    "Kotlin script engine not found. Make sure kotlin-scripting-jsr223 is on the classpath."
+            BasicJvmScriptingHost()
+                .eval(
+                    script,
+                    WorkflowScriptCompilationConfiguration,
+                    ScriptEvaluationConfiguration { implicitReceivers(context) },
                 )
-
-        val result = engine.eval(executableScript)
-
-        return result as? Workflow
-            ?: throw IllegalStateException(
-                "Script did not return a Workflow. Got: ${result?.javaClass?.name}"
-            )
+        throwOnFailure(result)
+        return context.buildWorkflow()
     }
 
-    /** Build the executable script string with proper imports and context setup. */
-    private fun buildExecutableScript(
-        workflowScript: WorkflowScript,
-        workingDirectory: WorkingDirectory,
-    ): String {
-        val workingDirPath =
-            workingDirectory.root().toAbsolutePath().toString().replace("\\", "\\\\")
-
-        val imports =
-            (SCRIPT_IMPORTS.map { "import $it" } + workflowScript.imports).joinToString("\n")
-
-        return """
-            $imports
-
-            val __workingDir = WorkingDirectory.of("$workingDirPath")
-            val __dslContext = DSLContext(__workingDir)
-
-            with(__dslContext) {
-                ${workflowScript.body}
-            }
-
-            __dslContext.buildWorkflow()
-        """
-            .trimIndent()
-    }
-
-    /** Workflow source split into its header imports and the body evaluated in the DSL context. */
-    private class WorkflowScript(val imports: List<String>, val body: String)
-
-    private fun extractWorkflowContent(scriptContent: String): WorkflowScript {
-        // Imports are legal only in the file header. Reading them there, rather than matching lines
-        // anywhere, keeps a prompt line that starts with `import ` intact.
-        val imports = mutableListOf<String>()
-        var content = skipLeadingComments(scriptContent.trim())
-        while (content.startsWith("import ")) {
-            imports.add(content.substringBefore('\n').trim())
-            content = skipLeadingComments(content.substringAfter('\n', ""))
-        }
-
-        // Handle function wrappers
-        if (content.startsWith("fun ")) {
-            // Check for expression-body function: fun foo() = workflow(...)
-            val equalsIndex = content.indexOf('=')
-            val braceIndex = content.indexOf('{')
-
-            if (equalsIndex != -1 && (braceIndex == -1 || equalsIndex < braceIndex)) {
-                // Expression-body function: fun foo() = workflow(...)
-                // Extract everything after the '='
-                content = content.substring(equalsIndex + 1).trim()
-            } else if (braceIndex != -1) {
-                // Block-body function: fun foo() { ... }
-                content = content.substring(braceIndex + 1)
-                content = content.substringBeforeLast('}').trim()
-            }
-        }
-
-        return WorkflowScript(imports, content)
-    }
-
-    /**
-     * Skip leading comments before the function definition. Handles:
-     * - Single-line comments: // ...
-     * - Multi-line comments: /* ... */
-     * - KDoc comments: /** ... */
-     * - Empty lines
-     */
-    private fun skipLeadingComments(content: String): String {
-        var result = content
-        var changed = true
-
-        while (changed) {
-            val trimmed = result.trimStart()
-            changed = false
-
-            // Skip single-line comments
-            if (trimmed.startsWith("//")) {
-                val newlineIndex = trimmed.indexOf('\n')
-                result =
-                    if (newlineIndex != -1) {
-                        trimmed.substring(newlineIndex + 1)
-                    } else {
-                        ""
-                    }
-                changed = true
-                continue
-            }
-
-            // Skip multi-line comments (/* ... */ or /** ... */)
-            if (trimmed.startsWith("/*")) {
-                val endIndex = trimmed.indexOf("*/")
-                if (endIndex != -1) {
-                    result = trimmed.substring(endIndex + 2)
-                    changed = true
-                    continue
-                }
-            }
-
-            result = trimmed
-        }
-
-        return result
-    }
-
-    private fun extractWorkflowFromResult(
-        result: ResultWithDiagnostics<EvaluationResult>
-    ): Workflow {
-        return when (result) {
+    private fun throwOnFailure(result: ResultWithDiagnostics<EvaluationResult>) {
+        when (result) {
             is ResultWithDiagnostics.Success -> {
-                when (val returnValue = result.value.returnValue) {
-                    is ResultValue.Value -> {
-                        returnValue.value as? Workflow
-                            ?: throw IllegalStateException(
-                                "Script did not return a Workflow. Got: ${returnValue.value?.javaClass?.name}"
-                            )
-                    }
-                    is ResultValue.Unit -> {
-                        throw IllegalStateException("Script returned Unit instead of Workflow")
-                    }
-                    is ResultValue.Error -> {
-                        throw IllegalStateException("Script execution error", returnValue.error)
-                    }
-                    else -> {
-                        throw IllegalStateException("Unexpected return value type: $returnValue")
-                    }
+                val returnValue = result.value.returnValue
+                if (returnValue is ResultValue.Error) {
+                    throw IllegalStateException("Script execution error", returnValue.error)
                 }
             }
             is ResultWithDiagnostics.Failure -> {

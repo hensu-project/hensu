@@ -59,10 +59,12 @@ identically, because it is decided by `hensu-core`, which both runtimes embed un
 
 ## Workflow Structure
 
-A workflow is the top-level container for defining an AI agent pipeline. Workflows are defined using the `workflow()` function within a working directory context.
+A workflow is the top-level container for defining an AI agent pipeline. A workflow is a Kotlin script: a file named `<name>.workflow.kts` in the working directory's `workflows/` folder that calls `workflow()` at its top level.
+
+The DSL surface used throughout this reference is imported for you, so a script needs no `import` lines. Anything outside it can be imported explicitly at the top of the file. Do not wrap the call in a function: the function would never be called, and the build fails with `No workflow defined in script`.
 
 ```kotlin
-fun myWorkflow() = workflow("WorkflowName") {
+workflow("WorkflowName") {
     description = "Description of what this workflow does"
     version = "1.0.0"
 
@@ -85,6 +87,15 @@ fun myWorkflow() = workflow("WorkflowName") {
     }
 }
 ```
+
+### Editor Support
+
+IntelliJ IDEA 2026.3 or later resolves workflow scripts through the script definition that ships in `hensu-dsl`. Earlier versions look for definitions only in library JARs, so they do not find the one built by this project.
+
+1. Import the Gradle project and build the definition once: `./gradlew :hensu-dsl:classes`.
+2. Open a file under `working-dir/workflows/`.
+
+If the script is red and IntelliJ suggests only JDK imports, the file was opened before the definition was loaded, and IntelliJ keeps the generic Kotlin script configuration it assigned then. Run **Reload script configuration** (`Ctrl+Alt+Shift+R`, or search for it with **Find Action**) in that file.
 
 ### Properties
 
@@ -1181,29 +1192,29 @@ node("custom") {
 
 ```bash
 # Execute workflow
-hensu run my-workflow.kt -d working-dir
+hensu run my-workflow.workflow.kts -d working-dir
 
 # Execute with verbose output
-hensu run my-workflow.kt -d working-dir -v
+hensu run my-workflow.workflow.kts -d working-dir -v
 
 # Execute with stub agents (no API calls)
-HENSU_STUB_ENABLED=true hensu run my-workflow.kt -d working-dir -v
+HENSU_STUB_ENABLED=true hensu run my-workflow.workflow.kts -d working-dir -v
 
 # Validate syntax
-hensu validate my-workflow.kt -d working-dir
+hensu validate my-workflow.workflow.kts -d working-dir
 
 # Visualize as text
-hensu visualize my-workflow.kt -d working-dir
+hensu visualize my-workflow.workflow.kts -d working-dir
 
 # Visualize as Mermaid diagram
-hensu visualize my-workflow.kt -d working-dir --format mermaid
+hensu visualize my-workflow.workflow.kts -d working-dir --format mermaid
 ```
 
 ### Compile and Push to Server
 
 ```bash
 # Compile DSL to JSON
-hensu build my-workflow.kt -d working-dir
+hensu build my-workflow.workflow.kts -d working-dir
 
 # Push compiled JSON to server
 hensu push my-workflow --server http://localhost:8080
@@ -1218,7 +1229,7 @@ hensu list
 ## Complete Example
 
 ```kotlin
-fun contentPipeline() = workflow("ContentPipeline") {
+workflow("ContentPipeline") {
     description = "Research, write, and review content with parallel review"
     version = "1.0.0"
 

@@ -1399,7 +1399,7 @@ For CLI usage where classpath resources are sealed inside the JAR, place stub fi
 ```
 working-dir/
   workflows/
-    my-workflow.kt
+    my-workflow.workflow.kts
   stubs/
     default/
       writer.txt
@@ -1409,7 +1409,7 @@ working-dir/
 ```
 
 ```bash
-hensu run -d working-dir georgia-discovery.kt
+hensu run -d working-dir georgia-discovery.workflow.kts
 ```
 
 Filesystem stubs follow the same `{scenario}/{key}.txt` convention as classpath resources. Classpath resources take priority over filesystem stubs, so integration tests with classpath stubs are unaffected.

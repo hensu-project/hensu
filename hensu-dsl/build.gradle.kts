@@ -18,25 +18,34 @@ dependencies {
     implementation("org.jetbrains.kotlin:kotlin-scripting-dependencies:$kotlinVersion")
     implementation("org.jetbrains.kotlin:kotlin-script-runtime:$kotlinVersion")
 
-    // JSR-223 scripting support (alternative for restricted classloader environments)
-    implementation("org.jetbrains.kotlin:kotlin-scripting-jsr223:$kotlinVersion")
-
     // Compiler embeddable for script compilation
     implementation("org.jetbrains.kotlin:kotlin-compiler-embeddable:$kotlinVersion")
 }
 
-// Task to run a workflow file directly
+// KotlinScriptParserTest compiles the committed workflows, which live outside this module's source
+// tree. They are declared as inputs so that editing one reruns the test.
+tasks.test {
+    systemProperty("hensu.test.repo-root", rootDir.path)
+    listOf("working-dir", "integrations/spring-reference-client/working-dir").forEach { dir ->
+        inputs.files(rootProject.fileTree(dir) { include("workflows/**", "prompts/**", "rubrics/**") })
+            .withPropertyName("committedWorkflows-$dir")
+            .withPathSensitivity(PathSensitivity.RELATIVE)
+    }
+}
+
+// Runs a workflow by name, resolved the same way as in the CLI: <workingDir>/workflows/<workflow>
 tasks.register<JavaExec>("runWorkflow") {
     jvmArgs("--enable-native-access=ALL-UNNAMED")
 
     group = "application"
-    description = "Run a workflow file directly"
+    description = "Run a workflow from a working directory"
     mainClass.set("io.hensu.dsl.runners.SimpleRunnerKt")
     classpath = sourceSets["main"].runtimeClasspath
     workingDir = rootProject.projectDir
 
-    // Pass command line arguments via -Pworkflow=path/to/workflow.kt -Pargs="--stub --verbose"
-    val workflowFile = project.findProperty("workflow")?.toString() ?: "working-dir/workflows/georgia-discovery.kt"
+    // -PworkingDir=working-dir -Pworkflow=content-pipeline -Pargs="--stub --verbose"
+    val workflowDir = project.findProperty("workingDir")?.toString() ?: "working-dir"
+    val workflowName = project.findProperty("workflow")?.toString() ?: "georgia-discovery"
     val extraArgs = project.findProperty("args")?.toString()?.split(" ") ?: emptyList()
-    args = listOf(workflowFile) + extraArgs
+    args = listOf(workflowDir, workflowName) + extraArgs
 }

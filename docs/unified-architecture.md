@@ -48,7 +48,7 @@ Workflow compilation happens on the developer machine:
 flowchart LR
     subgraph dev["Developer Machine"]
         direction TB
-        wf(["workflow.kt"]) --> build(["hensu build"])
+        wf(["my.workflow.kts"]) --> build(["hensu build"])
         build -->|"compile"| json(["build/{id}.json"])
         json --> push(["hensu push"])
     end
@@ -779,8 +779,9 @@ main method, no transport, and no opinion about where a side effect lands. Conta
 
 Kotlin DSL for workflow definitions. Contains:
 
-- `HensuDSL.kt` - Top-level `workflow { }` entry point
-- `KotlinScriptParser` - Compiles `.kt` files via embedded Kotlin compiler
+- `HensuDSL.kt` - `workflow(name, workingDirectory) { }` for building a workflow from Kotlin code
+- `KotlinScriptParser` - Compiles `.workflow.kts` files via embedded Kotlin compiler
+- `WorkflowScript` - Script definition (implicit receiver, default imports) shared by the parser and the IDE
 - Type-safe builders for all node types, transitions, and configurations
 - `Models` constants for supported AI model identifiers
 
@@ -832,7 +833,7 @@ on the operator's machine with no server involved — `hensu push` / `pull` / `l
 subset of its surface that talks to a server at all. Shipped as a JVM uber-jar with a launcher script
 rather than a native image, because it embeds the Kotlin compiler and a native image cannot.
 
-- Uses `hensu-dsl` for Kotlin DSL compilation (workflow.kt → JSON)
+- Uses `hensu-dsl` for Kotlin DSL compilation (`.workflow.kts` → JSON)
 - `hensu run` — Execute a workflow (daemon-aware; inline fallback)
 - `hensu validate` — Validate workflow syntax and detect unreachable nodes
 - `hensu visualize` — Render workflow graph as text or Mermaid diagram

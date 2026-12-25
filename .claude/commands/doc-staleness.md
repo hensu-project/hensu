@@ -5,8 +5,8 @@ description: Check and fix stale documentation after a code change.
 
 Target: $ARGUMENTS (branch name, PR description, or "current diff").
 
-Walk documentation in dependency order. Each step is a **separate user interaction** — report
-staleness findings, then wait for "fix" or "skip" before proceeding.
+Walk documentation in dependency order and fix what is stale in one uninterrupted pass. Do not ask
+for "fix" or "skip"; report all findings and fixes together at the end.
 
 ## Step order
 
@@ -23,15 +23,15 @@ staleness findings, then wait for "fix" or "skip" before proceeding.
 
 1. Read the target doc(s) for the current step.
 2. Compare against the change set (diff, new files, modified interfaces).
-3. Report findings as a numbered list: line range, what is stale, why.
-4. If nothing is stale, say "Not stale" and move to the next step automatically.
-5. If stale, wait for user to say "fix" or "skip".
-6. After fix/skip, move to the next step.
+3. If stale, fix it and record the finding: line range, what was stale, why.
+4. If nothing is stale, record "Not stale".
+5. Move to the next step without waiting for the user.
 
 ## Rules
 
-- Never batch multiple steps — one step per turn.
-- "Not stale" steps auto-advance; stale steps pause.
+- Complete all steps in one turn.
+- End with one report: per step, a numbered list of findings and fixes, or "Not stale".
+- Leave the edits uncommitted unless the user asks for a commit.
 - When fixing, prefer minimal edits that match existing prose style.
 - Do not add content beyond what the change set requires.
 - Follow `02-output-density.md` for chat replies.

@@ -32,7 +32,7 @@ import java.util.Set;
 /// ### Declaration model
 /// Every `--with <name>` value is a workflow name resolved through the same
 /// {@link WorkingDirectory} as the root, via {@link WorkingDirectory#resolveWorkflow}.
-/// The `.kt` suffix is optional. Prompts and rubrics are shared with the root.
+/// The `.workflow.kts` suffix is optional. Prompts and rubrics are shared with the root.
 ///
 /// ```bash
 /// hensu run main-research --with sub-summarizer --with sub-translator

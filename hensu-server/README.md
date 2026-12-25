@@ -107,7 +107,7 @@ java -jar hensu-server/build/quarkus-app/quarkus-run.jar
 
 ```bash
 # Build (compile DSL to JSON) then push to server
-hensu build workflow.kt -d working-dir
+hensu build my-workflow -d working-dir
 hensu push my-workflow
 
 # Or directly via curl

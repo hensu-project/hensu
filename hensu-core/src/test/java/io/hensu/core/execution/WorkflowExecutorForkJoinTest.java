@@ -255,7 +255,7 @@ class WorkflowExecutorForkJoinTest extends WorkflowExecutorTestBase {
         // Proves the state-diff fix: parent context ("topic") and engine vars
         // ("_execution_id") must NOT appear in COLLECT_ALL merge output.
         // Only writes()-declared vars from sub-flow nodes should be present.
-        // This is the bug that caused the fork-join.kt runtime to feed duplicated
+        // This is the bug that caused the fork-join.workflow.kts runtime to feed duplicated
         // parent context + engine internals to the synthesizer LLM prompt.
         var agentA = mock(Agent.class);
         var agentB = mock(Agent.class);

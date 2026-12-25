@@ -38,7 +38,7 @@ fun main(args: Array<String>) {
         println()
         println("Arguments:")
         println("  <working-dir>   Directory containing workflows/, prompts/, rubrics/")
-        println("  <workflow-name> Name of the workflow (with or without .kt extension)")
+        println("  <workflow-name> Name of the workflow (with or without .workflow.kts extension)")
         println()
         println("Options:")
         println("  --verbose, -v  Show agent inputs and outputs")
