@@ -62,7 +62,10 @@ Thumbs.db
 .env.local
 *.properties
 !gradle.properties
+!hensu-relay/src/main/resources/application.properties
 local.properties
+# The relay token the Compose file mounts
+hensu-relay/compose/secrets/
 
 # Developer JWT keys (personal per-developer, never committed)
 dev/keys/

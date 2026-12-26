@@ -17,6 +17,7 @@ import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BooleanSupplier;
 import java.util.function.IntFunction;
+import java.util.stream.Collectors;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
@@ -81,6 +82,19 @@ class RelayDispatchTest {
     }
 
     @Test
+    void aPollAskingForNoOfferTakesNoneAndStillAnswersItsCancellations() {
+        // A full relay polls with max 0 to keep its version live and learn which of its
+        // calls to cancel; an offer made to it would be a call it has no room for.
+        ScriptedIntents intents = new ScriptedIntents(_ -> List.of(OFFER), Set.of("held"));
+        RelayDispatch dispatch = new RelayDispatch(intents, catalogs, signals, () -> false);
+
+        Poll poll = dispatch.poll(TENANT, RELAY, VERSION, Set.of("held", "kept"), 0, LONG_WAIT);
+
+        assertThat(poll).isEqualTo(new Poll.Answer(List.of(), Set.of("held")));
+        assertThat(intents.reads.get()).isZero();
+    }
+
+    @Test
     void aDrainingNodeAnswersAtOnce() {
         RelayDispatch dispatch = dispatch(_ -> List.of(), () -> true);
 
@@ -104,18 +118,21 @@ class RelayDispatchTest {
     }
 
     private RelayDispatch dispatch(IntFunction<List<Offer>> offers, BooleanSupplier draining) {
-        return new RelayDispatch(new ScriptedIntents(offers), catalogs, signals, draining);
+        return new RelayDispatch(
+                new ScriptedIntents(offers, Set.of()), catalogs, signals, draining);
     }
 
-    /// A store whose offers each test scripts by read number, starting at 1. A poll that
-    /// holds no tokens reaches nothing else.
+    /// A store whose offers each test scripts by read number, starting at 1, and which
+    /// finds the listed tokens unwanted when they are held.
     private static final class ScriptedIntents implements ToolIntents {
 
         private final IntFunction<List<Offer>> offers;
+        private final Set<String> unwanted;
         private final AtomicInteger reads = new AtomicInteger();
 
-        ScriptedIntents(IntFunction<List<Offer>> offers) {
+        ScriptedIntents(IntFunction<List<Offer>> offers, Set<String> unwanted) {
             this.offers = offers;
+            this.unwanted = unwanted;
         }
 
         @Override
@@ -125,7 +142,9 @@ class RelayDispatchTest {
 
         @Override
         public Set<String> unwanted(String tenantId, String relay, Set<String> tokens) {
-            return Set.of();
+            return tokens.stream()
+                    .filter(unwanted::contains)
+                    .collect(Collectors.toUnmodifiableSet());
         }
 
         @Override

@@ -99,6 +99,24 @@ class StreamableHttpMcpConnectionTest {
             assertThat(rendered).isEqualTo("file data over http");
         }
 
+        /// A relay rebuilds its catalog when a server says its tools changed; over this
+        /// transport the only place the server can say so is a response stream.
+        @Test
+        void shouldTellTheListenerWhenAResponseStreamAnnouncesChangedTools() {
+            server.announcingToolsChanged();
+            AtomicInteger announced = new AtomicInteger();
+            StreamableHttpMcpConnection connection = open();
+            connection.onToolsChanged(announced::incrementAndGet);
+
+            String rendered =
+                    McpResultRenderer.render(
+                            connection.callTool(
+                                    "read_file", Map.of("path", "/etc/hosts"), CallControl.none()));
+
+            assertThat(rendered).isEqualTo("file data over http");
+            assertThat(announced).hasPositiveValue();
+        }
+
         @Test
         void shouldOfferBothResponseShapesOnEveryPost() {
             // SSE is a response mode of this transport, not a separate transport:

@@ -120,6 +120,144 @@ class CheckerTest {
         assertThat(report.safetyViolations()).isOne();
     }
 
+    @Test
+    void l4_countsTheTimeoutOfACallAKilledReplicaHeldAndReportsAnyOther() {
+        List<History.Event> events =
+                List.of(
+                        // r1 held 0#1 when it was killed – its acknowledgement was answered
+                        // only after the kill; r2, alive, let 1#1 time out; r1 had completed
+                        // 2#1 before it died.
+                        relayEvent(6_200, "acked", "t-0", "x/0#1", 204, "r1#1"),
+                        relayEvent(5_000, "acked", "t-1", "x/1#1", 204, "r2#1"),
+                        relayEvent(5_000, "acked", "t-2", "x/2#1", 204, "r1#1"),
+                        relayEvent(5_500, "answered", "t-2", "x/2#1", 204, "complete"),
+                        new History.Event(
+                                6_000,
+                                "fault",
+                                null,
+                                null,
+                                null,
+                                null,
+                                null,
+                                null,
+                                null,
+                                0,
+                                "kill-relay r1#1"));
+        List<Map<String, Object>> toolAudit = List.of(toolOutcome(), toolOutcome());
+
+        Map<String, Object> lostCall = intent("0#1", 1, 4_000);
+        lostCall.put("outcome_status", "TIMEOUT");
+        Map<String, Object> timedOut = intent("1#1", 1, 4_000);
+        timedOut.put("outcome_status", "TIMEOUT");
+
+        Checker.Report report =
+                new Checker(
+                                new Checker.Observed(
+                                        events,
+                                        CLAIMS,
+                                        List.of(),
+                                        toolAudit,
+                                        List.of(lostCall, timedOut)))
+                        .check();
+
+        assertThat(report.findings().get("L4")).hasSize(1);
+        assertThat(report.metrics()).containsEntry("callsLostToRelayKills", 1);
+        // The one it reports explains itself: who held it, and no kill among them.
+        assertThat((List<?>) report.metrics().get("unexcusedTimeouts"))
+                .singleElement()
+                .asString()
+                .contains("key=x/1#1", "killedHolders={}", "acked 204 @n1 r2#1");
+    }
+
+    @Test
+    void l4_reportsTheTimeoutOfACallAStoppedReplicaHeldAndNamesTheStop() {
+        // A SIGTERM is a rolling update: the replica must finish what it acknowledged
+        // before it exits, so a call it left to time out is a defect, not an excuse.
+        List<History.Event> events =
+                List.of(
+                        relayEvent(5_000, "acked", "t-0", "x/0#1", 204, "r1#1"),
+                        new History.Event(
+                                6_000,
+                                "fault",
+                                null,
+                                null,
+                                null,
+                                null,
+                                null,
+                                null,
+                                null,
+                                0,
+                                "stop-relay r1#1"));
+        Map<String, Object> abandoned = intent("0#1", 1, 4_000);
+        abandoned.put("outcome_status", "TIMEOUT");
+
+        Checker.Report report =
+                new Checker(
+                                new Checker.Observed(
+                                        events,
+                                        CLAIMS,
+                                        List.of(),
+                                        List.of(toolOutcome()),
+                                        List.of(abandoned)))
+                        .check();
+
+        assertThat(report.findings().get("L4")).hasSize(1);
+        assertThat(report.metrics())
+                .containsEntry("callsLostToRelayKills", 0)
+                .containsEntry("relayStops", 1);
+        assertThat((List<?>) report.metrics().get("unexcusedTimeouts"))
+                .singleElement()
+                .asString()
+                .contains("key=x/0#1", "stoppedHolders={r1#1=6000}");
+    }
+
+    @Test
+    void s3a_flagsALateAcknowledgementThatStartedTheCallButNotOneThatRepeatedAnEarlierStart() {
+        List<History.Event> events =
+                List.of(
+                        // t-0: the held acknowledgement is the one that started the call.
+                        relayEvent(1_000, "late-ack", "t-0", "x/0#1", 0, null),
+                        lateAnswer(4_500, "t-0", "x/0#1", 204),
+                        // t-1: started at once, its answer lost; the relay's retry was held
+                        // and answered 204 again for the same token.
+                        relayEvent(1_000, "acked", "t-1", "x/1#1", 204, "r1#1"),
+                        relayEvent(1_100, "late-ack", "t-1", "x/1#1", 0, null),
+                        lateAnswer(4_600, "t-1", "x/1#1", 204),
+                        // t-2: refused, as it must be.
+                        relayEvent(1_000, "late-ack", "t-2", "x/2#1", 0, null),
+                        lateAnswer(4_500, "t-2", "x/2#1", 409));
+
+        Checker.Report report = check(CLAIMS, events, List.of());
+
+        assertThat(report.findings().get("S3a"))
+                .singleElement()
+                .satisfies(finding -> assertThat(finding.detail()).contains("x/0#1"));
+        assertThat(report.metrics())
+                .containsEntry("lateAcksRefused", 1L)
+                .containsEntry("lateAcksOfStartedCalls", 1L);
+    }
+
+    private static History.Event lateAnswer(long at, String token, String key, int status) {
+        return new History.Event(
+                at, "acked", "t1", "n1", "x", token, key, Checker.LATE, null, status, "r1#1");
+    }
+
+    private static History.Event relayEvent(
+            long at, String kind, String token, String key, int status, String detail) {
+        return new History.Event(at, kind, "t1", "n1", "x", token, key, null, null, status, detail);
+    }
+
+    private static Map<String, Object> toolOutcome() {
+        Map<String, Object> row = new HashMap<>();
+        row.put("tenant_id", "t1");
+        row.put("execution_id", "x");
+        row.put("node_id", "n1");
+        row.put("tool_name", "record");
+        row.put("status", "TIMEOUT");
+        row.put("output", "{}");
+        return row;
+    }
+
     /// The default relay running the call `key` that workflow node `node` of execution `x`
     /// issued.
     private static History.Event executed(String key, String node) {

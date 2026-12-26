@@ -126,7 +126,7 @@ decision reads the way it does.
 
 The relay protocol has four requests, each answered by any node:
 
-- **Catalog:** the relay publishes its tools with `PUT /mcp/v1/catalog` under a version it chooses (the reference client uses a digest of the tool list). The catalog is stored in `runtime.mcp_catalogs`, so every node offers a run the same tools. A poll naming a version other than the published one is answered 409, and the relay republishes.
+- **Catalog:** the relay publishes its tools with `PUT /mcp/v1/catalog` under a version it chooses (`hensu-relay` and the reference client use a digest of the catalog). The catalog is stored in `runtime.mcp_catalogs`, so every node offers a run the same tools. A poll naming a version other than the published one is answered 409, and the relay republishes.
 - **Poll:** `POST /mcp/v1/poll` waits up to `hensu.mcp.poll-wait` (25 s) for pending calls of the caller's tenant and returns up to 32, each under a fresh single-use offer token. A PostgreSQL `NOTIFY` wakes waiting polls on every node when a call is recorded, so the node a poll lands on does not matter.
 - **Ack, then execute:** before running a task the relay posts `POST /mcp/v1/tasks/{token}/ack`. `204` means execute; `409` means do not – the offer lapsed after `hensu.mcp.ack-deadline` (10 s) and the call went back to the queue, or the call was settled or cancelled meanwhile. Only one token is ever acknowledged per call, so a relay that executes each acknowledged token once executes each call at most once, whatever the retries, nodes, or relay instances involved. Repeating an ack for the same token is safe and gets the same answer.
 - **Complete:** the relay posts the MCP result or error to `POST /mcp/v1/tasks/{token}/complete`. The first outcome wins; a later one is answered 409 and is not recorded. A call acknowledged but not completed within `hensu.mcp.call-deadline` (60 s) settles as `TIMEOUT` – it may or may not have run – and a call no relay acknowledged within `hensu.mcp.dispatch-deadline` (5 min) settles as `UNAVAILABLE` – it did not run. The model is told which.
@@ -825,6 +825,20 @@ Jackson-based JSON serialization shared by CLI and server:
 - Jackson mixins for builder-based deserialization (Workflow, AgentConfig, ExecutionStep, NodeResult, BacktrackEvent, ExecutionHistory)
 - GraalVM-safe: explicit registrations via `SimpleModule` (no reflective scanning)
 
+### hensu-mcp (MCP Protocol Layer)
+
+The parts of MCP that do not depend on which runtime opens a connection, shared by the CLI, the
+server and the relay. It depends on `hensu-core` and Jackson only, and carries no CDI annotations or
+framework types:
+
+- `JsonRpc` — JSON-RPC 2.0 messages on Jackson's tree model; `newMapper()` keeps numbers exact
+- `McpSchemaConverter` — An MCP tool's JSON Schema to a `ToolDefinition`, the raw schema carried through
+- `McpResultRenderer` — A `tools/call` response to the `ToolCallResult` an agent reads, identical in both runtimes
+- `McpConfig` / `McpServerSpec` — The `mcp.yaml` grammar in two dialects: `CLI` for `mcp.yaml`, `RELAY` for `relay.yaml`
+- `McpToolCatalog` — The declared servers' tool lists to one set of published names: filter, prefix, collisions
+- `StdioMcpConnection` / `StreamableHttpMcpConnection` — The two client transports; the CLI and the relay open them, the server never does (Decision 3). A stdio launch takes its containment as a wrapper, so the module carries no sandbox implementation
+- `relay/RelayProtocol` / `relay/RelayVersions` — The server-to-relay wire contract, and the version window both sides judge alike
+
 ### hensu-cli (JVM Execution Runtime)
 
 The second runtime, not a thin client for the first. It compiles workflows, and it also executes them
@@ -867,6 +881,19 @@ without losing output.
   approved, and approving on an absent reviewer's behalf would grant exactly what the checkpoint
   existed to withhold.
 - `CLIReviewHandler` provides the inline (non-daemon) fallback for `--no-daemon` runs.
+
+### hensu-relay (Tenant-Hosted MCP Relay)
+
+Not a runtime: it executes no workflow. It is the tenant's side of Decision 3 – a deployable of its
+own, run on the tenant's network, that pulls tool calls from a server and runs them against the
+tenant's MCP servers. It depends on `hensu-mcp` and on nothing in `hensu-server`:
+
+- `Relay` — The engine: pollers, drain on `SIGTERM`, readiness and liveness
+- `CatalogPublisher` / `RelayCatalog` — One versioned catalog built from the declared servers' tool lists, kept published on the server
+- `TaskRunner` — One offer: acknowledge, execute once within the call budget, complete
+- `ServerFleet` / `ServerConnector` — One supervised connection per server `relay.yaml` declares: a stdio server launched with a hermetic environment, or a Streamable HTTP endpoint dialed with its bearer token
+- `RelayToken` — The relay's own JWT, read again from its file when rotated; its `hensu_relay` claim names the relay
+- `runtime/` — The Quarkus layer (configuration, health checks, Prometheus metrics); the engine knows nothing of it
 
 ---
 

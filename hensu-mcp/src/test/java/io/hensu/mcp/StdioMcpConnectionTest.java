@@ -8,6 +8,8 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.function.UnaryOperator;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
@@ -79,6 +81,36 @@ class StdioMcpConnectionTest {
                             assertThat(parameter.name()).isEqualTo("message");
                             assertThat(parameter.required()).isTrue();
                         });
+    }
+
+    @Test
+    void shouldTellTheListenerWhenTheServerAnnouncesAChangedToolList() throws Exception {
+        StdioMcpConnection server = open(spec(10_000));
+        CountDownLatch announced = new CountDownLatch(1);
+        server.onToolsChanged(announced::countDown);
+
+        server.callTool("announce", Map.of("message", "x"), CallControl.none());
+
+        assertThat(announced.await(5, TimeUnit.SECONDS)).isTrue();
+    }
+
+    @Test
+    void shouldKeepReadingResponsesAfterAToolListListenerFails() {
+        // The listener runs on the reader thread; if its failure ended the reader,
+        // every later call would wait out its budget instead of being answered.
+        StdioMcpConnection server = open(spec(5_000));
+        server.onToolsChanged(
+                () -> {
+                    throw new IllegalStateException("listener bug");
+                });
+
+        server.callTool("announce", Map.of("message", "x"), CallControl.none());
+
+        assertThat(
+                        McpResultRenderer.render(
+                                server.callTool(
+                                        "echo", Map.of("message", "after"), CallControl.none())))
+                .contains("echoed after");
     }
 
     @Test

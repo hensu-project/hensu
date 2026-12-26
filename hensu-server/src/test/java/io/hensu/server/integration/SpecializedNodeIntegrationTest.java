@@ -2,9 +2,11 @@ package io.hensu.server.integration;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import io.hensu.core.HensuEnvironment;
 import io.hensu.core.execution.action.ActionExecutor;
 import io.hensu.core.state.HensuSnapshot;
 import io.hensu.core.workflow.Workflow;
+import io.hensu.server.dev.SleepHandler;
 import io.hensu.server.workflow.ExecutionStartResult;
 import io.quarkus.test.junit.QuarkusTest;
 import jakarta.inject.Inject;
@@ -31,6 +33,8 @@ class SpecializedNodeIntegrationTest extends IntegrationTestBase {
     @Inject TestActionHandler testActionHandler;
 
     @Inject ActionExecutor actionExecutor;
+
+    @Inject HensuEnvironment environment;
 
     /// Resets the test action handler and ensures it is registered before each test.
     @BeforeEach
@@ -100,6 +104,14 @@ class SpecializedNodeIntegrationTest extends IntegrationTestBase {
         assertThat(snapshot.checkpointReason()).isEqualTo("completed");
         assertThat(snapshot.context()).containsKey("validate");
         assertThat(snapshot.context().get("validate").toString()).contains("Validation passed");
+    }
+
+    /// The `sleep` handler holds a claim for as long as a workflow asks; outside the dev
+    /// profile the engine must not be offered it, although it is a discovered bean.
+    @Test
+    void shouldNotRegisterTheDevSleepHandlerOutsideTheDevProfile() {
+        assertThat(environment.getNodeExecutorRegistry().getGenericHandler(SleepHandler.TYPE))
+                .isEmpty();
     }
 
     @Test

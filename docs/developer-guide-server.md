@@ -321,7 +321,7 @@ io.hensu.server/
 │   ├── ExecutionEventNativeConfig      # @RegisterForReflection — SSE event sealed subtypes
 │   └── ServerConfiguration             # CDI delegation + server beans
 │
-├── dev/                   # Dev-only handlers (excluded from prod image)
+├── dev/                   # Dev-only handlers (offered in the dev profile only)
 │   └── SleepHandler             # Simulates long-running node for crash-recovery tests
 │
 ├── execution/             # Claims, runs, and server-side execution listeners
@@ -862,12 +862,12 @@ The server opens no connection to a tenant (Decision 3 of `docs/unified-architec
 call is a durable **intent** in `runtime.tool_intents`, and the tenant's relay pulls it from any
 node. Every request is scoped to the JWT `tenant_id` claim, never to a caller-supplied id.
 
-| Step     | Request                               | Server side                                                                                              |
-|----------|---------------------------------------|----------------------------------------------------------------------------------------------------------|
-| Catalog  | `PUT /mcp/v1/catalog`                 | Stores `{version, tools}` in `runtime.mcp_catalogs`                                                      |
-| Poll     | `POST /mcp/v1/poll`                   | Offers up to `max` (≤ 32) `PENDING` intents, each under a fresh single-use token, waiting up to `waitMs` |
-| Ack      | `POST /mcp/v1/tasks/{token}/ack`      | `OFFERED` → `STARTED` while the offer is current: `204` execute; `409` do not                            |
-| Complete | `POST /mcp/v1/tasks/{token}/complete` | `STARTED` → `DONE` with the outcome; the first outcome wins, a later one is answered `409`               |
+| Step     | Request                               | Server side                                                                                                                                                      |
+|----------|---------------------------------------|------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| Catalog  | `PUT /mcp/v1/catalog`                 | Stores `{version, tools}` in `runtime.mcp_catalogs`                                                                                                              |
+| Poll     | `POST /mcp/v1/poll`                   | Offers up to `max` (0–32) `PENDING` intents, each under a fresh single-use token, waiting up to `waitMs`; `max` 0 offers none and keeps the catalog version live |
+| Ack      | `POST /mcp/v1/tasks/{token}/ack`      | `OFFERED` → `STARTED` while the offer is current: `204` execute; `409` do not                                                                                    |
+| Complete | `POST /mcp/v1/tasks/{token}/complete` | `STARTED` → `DONE` with the outcome; the first outcome wins, a later one is answered `409`                                                                       |
 
 ```mermaid
 flowchart LR
@@ -911,16 +911,17 @@ de-duplicate on it. If the replayed arguments do
 not match the recorded digest, the replay has diverged and the run fails with
 `ReplayDivergenceException`.
 
-| Outcome       | Meaning for the agent                                                             |
-|---------------|-----------------------------------------------------------------------------------|
-| `SUCCESS`     | The tool ran and returned a result                                                |
-| `FAILURE`     | The tool ran and reported an error, or the relay answered with a JSON-RPC error   |
-| `TIMEOUT`     | Acknowledged but not completed within `hensu.mcp.call-deadline` – it may have run |
-| `UNAVAILABLE` | No relay acknowledged it within `hensu.mcp.dispatch-deadline` – it did not run    |
+| Outcome       | Meaning for the agent                                                                              |
+|---------------|----------------------------------------------------------------------------------------------------|
+| `SUCCESS`     | The tool ran and returned a result                                                                 |
+| `FAILURE`     | The tool ran and reported an error or asked for input, or the relay answered with a JSON-RPC error |
+| `TIMEOUT`     | Acknowledged but not completed within `hensu.mcp.call-deadline` – it may have run                  |
+| `UNAVAILABLE` | No relay acknowledged it within `hensu.mcp.dispatch-deadline` – it did not run                     |
 
 `IntentDeadlineJob` applies the three deadlines every second, in one statement that also notifies
-the waiting runs. The [Spring reference client](../integrations/spring-reference-client/README.md)
-is a complete relay.
+the waiting runs. [`hensu-relay`](../hensu-relay/README.md) is the relay to deploy; the
+[Spring reference client](../integrations/spring-reference-client/README.md) is a complete relay
+inside an application.
 
 ### Using MCP in Workflows
 
@@ -944,7 +945,9 @@ handler not found". It never falls back to MCP.
   empty. Collisions *between* configured providers are a configuration error the `ToolRouter`
   rejects outright; only a built-in provider yields a contested name, and the server registers none.
 - **Rendering**: `McpResultRenderer` (in `hensu-mcp`) flattens the response content blocks into the
-  text the agent reads, and maps the protocol's `isError` flag onto `ToolCallStatus.FAILURE`.
+  text the agent reads, and maps the protocol's `isError` flag onto `ToolCallStatus.FAILURE`. So is
+  an `InputRequiredResult` – a server asking for input instead of answering, which neither runtime
+  can supply yet; the failure names what was asked and never renders the server's `requestState`.
 
 ### Tool Audit Trail
 
@@ -1417,13 +1420,14 @@ and the first run builds the `hensu-fault-test-server` image (`eclipse-temurin:2
 `faketime`), which needs network access. The task is not part of `check`; it builds the server
 first, and six seeds take about nine minutes. It accepts these properties:
 
-| Property                         | Default                           | Meaning                                                                                                                                                                       |
-|----------------------------------|-----------------------------------|-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
-| `-PmultiNodeFaultTest.seeds`     | `1,2,3,4`                         | One randomized fault schedule per seed; even seeds run node `n2` ahead of the DB clock                                                                                        |
-| `-PmultiNodeFaultTest.seconds`   | `60`                              | How long workload and faults run before the faults heal and the cluster settles                                                                                               |
-| `-PmultiNodeFaultTest.expect`    | `safe`                            | `safe` fails the task on any safety finding, or on a seed that accepted or completed no execution; `clean` also on any L1, L3 or L4 finding; `report` only writes the reports |
-| `-PmultiNodeFaultTest.skew`      | `20`                              | How many seconds the skewed node's wall clock runs ahead                                                                                                                      |
-| `-PmultiNodeFaultTest.serverDir` | this module's `build/quarkus-app` | A prebuilt `quarkus-app` to test instead; the task then skips `quarkusBuild`                                                                                                  |
+| Property                          | Default                           | Meaning                                                                                                                                                                       |
+|-----------------------------------|-----------------------------------|-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| `-PmultiNodeFaultTest.seeds`      | `1,2,3,4`                         | One randomized fault schedule per seed; even seeds run node `n2` ahead of the DB clock                                                                                        |
+| `-PmultiNodeFaultTest.seconds`    | `60`                              | How long workload and faults run before the faults heal and the cluster settles                                                                                               |
+| `-PmultiNodeFaultTest.expect`     | `safe`                            | `safe` fails the task on any safety finding, or on a seed that accepted or completed no execution; `clean` also on any L1, L3 or L4 finding; `report` only writes the reports |
+| `-PmultiNodeFaultTest.skew`       | `20`                              | How many seconds the skewed node's wall clock runs ahead                                                                                                                      |
+| `-PmultiNodeFaultTest.serverDir`  | this module's `build/quarkus-app` | A prebuilt `quarkus-app` to test instead; the task then skips `quarkusBuild`                                                                                                  |
+| `-PmultiNodeFaultTest.relayImage` | none – the test's own relay       | A relay image to run instead – `hensu-relay` or a tenant's own – two replicas per relay against a recording MCP server, with replicas killed and stopped on the schedule      |
 
 Reports go to `hensu-server/build/multi-node-fault-test/`: a `summary.md` with one row per seed, and per seed
 the fault `schedule.json`, the checker's `report.json`, the recorded `history.json` and the server
@@ -1439,6 +1443,11 @@ for `durationSeconds` (default 30 s), giving you a window to `kill -9` the serve
 Once the killed node's claim expires (`hensu.claim.ttl`), another node's `ExecutionPickupJob` takes
 the execution and resumes it from its last checkpoint; stop the node gracefully instead and the
 claim is released at once.
+
+The handler is offered only while `hensu.dev.sleep-handler.enabled` is true, which the `dev` profile
+alone sets: its sleep has no upper bound and holds the claim throughout, so in any other profile a
+workflow naming `sleep` finds no handler. The gate is the runtime profile – run the nodes with
+`-Dquarkus.profile=dev` (or under `quarkusDev`); no separate build is needed.
 
 ```json
 { "id": "long-task", "nodeType": "GENERIC", "handlerType": "sleep",

@@ -14,6 +14,7 @@ import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
@@ -69,6 +70,7 @@ final class HttpExchanger {
     private final HttpClient client;
     private final JsonRpc jsonRpc;
     private final ExecutorService exchanges;
+    private volatile Runnable toolsChanged = () -> {};
 
     /// Creates the exchanger for one declared server.
     ///
@@ -403,9 +405,35 @@ final class HttpExchanger {
                         .orElse("");
         String body =
                 contentType.startsWith("text/event-stream") && requestId != null
-                        ? SseFrames.read(response.body(), requestId, spec.name())
+                        ? SseFrames.read(response.body(), requestId, spec.name(), this::heard)
                         : drain(response.body());
         return new HttpReply(response.statusCode(), response.headers(), body);
+    }
+
+    /// Registers what to run when a response stream carries
+    /// `notifications/tools/list_changed`.
+    ///
+    /// @param listener what to run, on the thread reading the stream, not null;
+    ///     replaces any listener registered before
+    void onToolsChanged(Runnable listener) {
+        this.toolsChanged = Objects.requireNonNull(listener, "listener must not be null");
+    }
+
+    /// Acts on a notification a response stream carried; only a changed tool list
+    /// means anything to this client.
+    private void heard(String notification) {
+        if (!McpProtocol.TOOLS_LIST_CHANGED.equals(jsonRpc.extractMethod(notification))) {
+            return;
+        }
+        try {
+            toolsChanged.run();
+        } catch (RuntimeException e) {
+            // A failing listener must not fail the call whose stream carried the news.
+            logger.log(
+                    Level.WARNING,
+                    "Tool-list listener of MCP server " + spec.name() + " failed",
+                    e);
+        }
     }
 
     /// Tells the server nobody wants an answer, without making the caller wait.

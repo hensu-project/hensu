@@ -101,6 +101,7 @@ public final class FakeHttpMcpServer implements AutoCloseable {
 
     private volatile boolean legacy;
     private volatile boolean sse;
+    private volatile boolean announceToolsChanged;
     private volatile boolean mintSessions;
     private volatile boolean rejectEverySession;
     private volatile boolean declaresToolsCapability = true;
@@ -236,6 +237,17 @@ public final class FakeHttpMcpServer implements AutoCloseable {
     /// @return this fixture, never null
     public FakeHttpMcpServer streaming() {
         this.sse = true;
+        return this;
+    }
+
+    /// Answers every request as an SSE stream that carries
+    /// `notifications/tools/list_changed` before the answer, as a server whose tools
+    /// changed tells the client on whatever stream it has open.
+    ///
+    /// @return this fixture, never null
+    public FakeHttpMcpServer announcingToolsChanged() {
+        this.sse = true;
+        this.announceToolsChanged = true;
         return this;
     }
 
@@ -749,10 +761,16 @@ public final class FakeHttpMcpServer implements AutoCloseable {
         String message =
                 "{\"jsonrpc\":\"2.0\",\"id\":" + quoted(id) + ",\"result\":" + result + "}";
         if (sse) {
+            String announcement =
+                    announceToolsChanged
+                            ? "event: message\ndata: {\"jsonrpc\":\"2.0\",\"method\":\""
+                                    + McpProtocol.TOOLS_LIST_CHANGED
+                                    + "\"}\n\n"
+                            : "";
             respond(
                     exchange,
                     200,
-                    ": keep-alive\nevent: message\ndata: " + message + "\n\n",
+                    ": keep-alive\n" + announcement + "event: message\ndata: " + message + "\n\n",
                     "text/event-stream");
             return;
         }

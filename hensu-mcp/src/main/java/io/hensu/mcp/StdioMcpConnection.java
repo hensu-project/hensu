@@ -1,6 +1,5 @@
 package io.hensu.mcp;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.hensu.core.execution.action.HermeticEnvironment;
 import java.io.BufferedReader;
 import java.io.BufferedWriter;
@@ -102,11 +101,12 @@ public final class StdioMcpConnection implements McpConnection {
     private volatile String serverInfo;
     private volatile boolean declaresTools;
     private final List<String> notices = new CopyOnWriteArrayList<>();
+    private volatile Runnable toolsChanged = () -> {};
 
     private StdioMcpConnection(McpServerSpec.Stdio spec, Process process) {
         this.spec = spec;
         this.process = process;
-        this.jsonRpc = new JsonRpc(new ObjectMapper());
+        this.jsonRpc = new JsonRpc(JsonRpc.newMapper());
         this.requests =
                 new BufferedWriter(
                         new OutputStreamWriter(process.getOutputStream(), StandardCharsets.UTF_8));
@@ -300,6 +300,17 @@ public final class StdioMcpConnection implements McpConnection {
         return List.copyOf(notices);
     }
 
+    /// Registers what to run when the server sends `notifications/tools/list_changed`.
+    ///
+    /// Standard output always carries server-to-client messages, so a stdio server
+    /// that advertises `tools.listChanged` is heard on every change.
+    ///
+    /// @param listener what to run, on the reader thread, not null
+    @Override
+    public void onToolsChanged(Runnable listener) {
+        this.toolsChanged = Objects.requireNonNull(listener, "listener must not be null");
+    }
+
     private Map<String, Object> request(
             String method, Map<String, Object> params, long timeoutMs, CallControl control) {
         if (closed || transportClosed || !process.isAlive()) {
@@ -467,16 +478,35 @@ public final class StdioMcpConnection implements McpConnection {
     }
 
     private void dispatch(String line) {
-        if (line.isBlank() || !jsonRpc.isResponse(line)) {
-            // Server-initiated requests and notifications are not part of the
-            // client surface this engine needs, so they are dropped rather than
+        if (line.isBlank()) {
+            return;
+        }
+        if (!jsonRpc.isResponse(line)) {
+            // Server-initiated requests and every other notification are not part of
+            // the client surface this engine needs, so they are dropped rather than
             // answered with an error the server did not ask for.
+            if (McpProtocol.TOOLS_LIST_CHANGED.equals(jsonRpc.extractMethod(line))) {
+                announceToolsChanged();
+            }
             return;
         }
         String id = jsonRpc.extractId(line);
         CompletableFuture<String> waiting = id != null ? pending.remove(id) : null;
         if (waiting != null) {
             waiting.complete(line);
+        }
+    }
+
+    private void announceToolsChanged() {
+        try {
+            toolsChanged.run();
+        } catch (RuntimeException e) {
+            // A failing listener must not stop the reader: every response after it would
+            // go unread and every call would wait out its budget.
+            logger.log(
+                    Level.WARNING,
+                    "Tool-list listener of MCP server " + spec.name() + " failed",
+                    e);
         }
     }
 

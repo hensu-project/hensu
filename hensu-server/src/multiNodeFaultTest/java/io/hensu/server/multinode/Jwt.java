@@ -50,7 +50,7 @@ final class Jwt {
 
     /// Returns an API token for `tenant` valid for six hours.
     String token(String tenant) {
-        return sign(tenant, "hensu-api", null);
+        return sign(tenant);
     }
 
     /// Returns a relay token for `tenant` valid for six hours.
@@ -58,20 +58,36 @@ final class Jwt {
     /// @param relay the relay's name, or null for a token without the claim – the default
     ///     relay
     String relayToken(String tenant, String relay) {
-        return sign(tenant, "hensu-relay", relay);
+        return sign(tenant, "hensu-relay", relay, "fault-test-" + tenant);
     }
 
-    private String sign(String tenant, String group, String relay) {
+    /// Returns a relay token for one relay process, valid for six hours.
+    ///
+    /// Replicas of one relay share its name and tenant; the subject tells their requests
+    /// apart, so the test's load balancer knows which process acknowledged a call – of
+    /// any relay image, without relying on what the relay reports about itself.
+    ///
+    /// @param relay the relay's name, or null for the default relay
+    /// @param subject the process's identity, not null
+    String relayToken(String tenant, String relay, String subject) {
+        return sign(tenant, "hensu-relay", relay, subject);
+    }
+
+    private String sign(String tenant) {
+        return sign(tenant, "hensu-api", null, "fault-test-" + tenant);
+    }
+
+    private String sign(String tenant, String group, String relay, String subject) {
         long now = Instant.now().getEpochSecond();
         String header = encode("{\"alg\":\"RS256\",\"typ\":\"JWT\"}");
         String payload =
                 encode(
                         "{\"iss\":\""
                                 + ISSUER
-                                + "\",\"sub\":\"fault-test-"
-                                + tenant
-                                + "\",\"upn\":\"fault-test-"
-                                + tenant
+                                + "\",\"sub\":\""
+                                + subject
+                                + "\",\"upn\":\""
+                                + subject
                                 + "\",\"tenant_id\":\""
                                 + tenant
                                 + "\",\"groups\":[\""
