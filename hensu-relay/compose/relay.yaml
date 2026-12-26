@@ -1,0 +1,8 @@
+# The MCP servers this relay publishes to the Hensu server, in the mcp.yaml grammar.
+# sandbox:, unattended: and approval: describe an attended local run and are refused here.
+servers:
+  everything:
+    url: "http://localhost:3001/mcp"
+    prefix: "everything_"
+    tools:
+      deny: [trigger-long-running-operation]

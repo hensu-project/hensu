@@ -81,6 +81,11 @@ object whole (`code`, `message`, `data`) so a relay can forward it as received. 
 not a JSON object is refused as an ordinary `McpException`, so one broken server costs only its own
 tools.
 
+`JsonRpc.newMapper()` builds the mapper MCP messages are read and written with. It reads a fraction
+as a `BigDecimal` and keeps its trailing zeros, so the arguments a caller forwards and the result it
+hands on carry the digits the other side sent – `0.10`, an amount past a double's 17 significant
+digits – rather than a binary approximation of them.
+
 Parsing stays on Jackson's tree model (`readTree`), never data binding, so no reflective
 deserialization enters the native image. The class is deliberately not a CDI bean: the server
 exposes it via a `@Produces` method in `ServerConfiguration`, and the CLI constructs one.
@@ -119,7 +124,10 @@ The renderer flattens it instead:
 
 Non-text blocks carry bytes a text completion cannot consume, so only the block type and whatever
 locates it survive. A response setting `isError: true` becomes `ToolCallStatus.FAILURE` carrying
-the rendered text as its error message, so the agent sees what went wrong.
+the rendered text as its error message, so the agent sees what went wrong. So does an
+`InputRequiredResult` (`resultType: "input_required"`), which a server on revision 2026-07-28 may
+send instead of a result: neither runtime can supply the input yet, so it is a failure naming what
+the server asked for, never an empty success, and the server's `requestState` is never rendered.
 
 ### `McpConfig` — the `mcp.yaml` grammar, in two dialects
 
@@ -150,6 +158,12 @@ declaration's intent produces one operator-facing notice: an illegal name, a col
 written that way still withholds the tool it names. The catalog is generic over the runtime's
 `Route`, and keeps the server's own descriptors beside the engine's definitions, because a relay
 publishes descriptors.
+
+A catalog is as fresh as its last build. `McpConnection.onToolsChanged` registers a listener for
+`notifications/tools/list_changed`, which a stdio server can send at any time but a Streamable HTTP
+server only on the response stream of a call in flight, so a caller that keeps a catalog still
+rebuilds it on its own schedule; the listener only brings a change forward. It runs on the
+transport's reader thread and must return quickly.
 
 ### `StreamableHttpMcpConnection` — a remote endpoint
 
@@ -217,6 +231,7 @@ any single call:
 hensu-mcp/src/main/java/io/hensu/mcp/
 ├── BearerCredential.java            # The token a request carries, and its successor after a 401
 ├── CallControl.java                 # A caller's cancel and _meta for one tools/call
+├── CancelledByCaller.java           # Completes a request its caller cancelled, so the waiting thread wakes now
 ├── EndpointBound.java               # Whether a redirect stays on the connection's own endpoint
 ├── HttpExchanger.java               # Bounded JSON-RPC exchanges with one Streamable HTTP endpoint
 ├── HttpReply.java                   # One HTTP answer, reduced to the JSON-RPC message it carried
@@ -237,8 +252,11 @@ hensu-mcp/src/main/java/io/hensu/mcp/
 ├── SseFrames.java                   # Reads the awaited JSON-RPC message out of an SSE body
 ├── StdioMcpConnection.java          # stdio: launch, speak JSON-RPC, kill the tree
 ├── StreamableHttpMcpConnection.java # Streamable HTTP: POST one endpoint, JSON or SSE back
-└── config/
-    └── McpConfig.java               # mcp.yaml grammar, CLI and RELAY dialects
+├── config/
+│   └── McpConfig.java               # mcp.yaml grammar, CLI and RELAY dialects
+└── relay/
+    ├── RelayProtocol.java           # Server-to-relay wire contract: paths, headers, fields, claims, limits
+    └── RelayVersions.java           # The version window between a server and its relays
 ```
 
 Test fixtures live in `src/testFixtures`: `FakeMcpServer` is a real process the stdio tests launch,
@@ -308,6 +326,11 @@ See Decision 3 in `docs/unified-architecture.md`.
 Each contributes a `ToolProvider` to the engine's `ToolRouter`, so an agent cannot tell which
 transport produced a result. That is the reason the rendering rules above live in this module
 rather than beside either transport.
+
+`hensu-relay` is a third consumer but not a runtime: it opens the connections `relay.yaml` declares
+(the `RELAY` dialect), publishes their catalog to a server and runs the calls the server's
+workflows make. It renders nothing – a result reaches the server as the MCP server sent it, and the
+server renders it.
 
 ## Dependencies
 

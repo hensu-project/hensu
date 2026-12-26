@@ -1,6 +1,7 @@
 package io.hensu.server.multinode;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.SerializationFeature;
@@ -10,25 +11,50 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Random;
 import java.util.Set;
+import java.util.concurrent.Future;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import org.junit.jupiter.api.Test;
+import org.testcontainers.Testcontainers;
 
 /// Runs randomized fault schedules against two server nodes and checks every
 /// recorded history against the invariants of docs/multi-node-execution-protocol.md.
 ///
-/// Per seed: start the cluster, connect one relay per tenant, run workload and faults
-/// for the active period, heal everything, give the cluster a quiet period to recover,
-/// then collect the DB audit and run the checker. Reports land in `build/multi-node-fault-test/`.
+/// Per seed: start the cluster, connect the relays, run workload and faults for the active
+/// period, heal everything, give the cluster a quiet period to recover, then collect the DB
+/// audit and run the checker. Reports land in `build/multi-node-fault-test/`.
+///
+/// The relays are the test's own ({@link PullRelay}) unless `multiNodeFaultTest.relayImage`
+/// names a relay image: then two replicas of every relay run from that image
+/// ({@link ImageRelays}), behind the test's {@link LoadBalancer}, against a
+/// {@link RecordingMcpServer} that counts every effect, and replicas are killed on the
+/// schedule. A relay image passes when its runs are clean; to show that the check can fail,
+/// the same run is made with {@code BrokenRelay}, which executes before acknowledging, and
+/// must not be.
 class FaultInjectionTest {
 
     private static final List<String> TENANTS = List.of("t1", "t2");
     private static final Duration QUIET = Duration.ofSeconds(45);
+    private static final Duration RELAYS_UP = Duration.ofSeconds(120);
+    private static final int BROKEN_RELAY_SECONDS = 40;
+
+    /// t1 runs two relays with disjoint tools, one of them the default relay of a token
+    /// without a relay claim; t2 runs one named relay publishing both tools.
+    private static final List<ImageRelays.Relay> RELAYS =
+            List.of(
+                    new ImageRelays.Relay("t1", null, List.of("record")),
+                    new ImageRelays.Relay("t1", "alt", List.of("record_alt")),
+                    new ImageRelays.Relay("t2", "solo", List.of("record", "record_alt")));
+
+    /// A relay image under test: its name, or a build of it.
+    private record RelayImage(String name, Future<String> build) {}
 
     @Test
     void historiesSatisfyTheInvariants() throws Exception {
@@ -38,9 +64,12 @@ class FaultInjectionTest {
 
         List<Checker.Report> reports = new ArrayList<>();
         List<String> labels = new ArrayList<>();
+        RelayImage image =
+                config.relayImage() == null ? null : new RelayImage(config.relayImage(), null);
         for (long seed : config.seeds()) {
             boolean skewed = seed % 2 == 0;
-            Checker.Report report = runSeed(config, seed, skewed, out.resolve("seed-" + seed));
+            Checker.Report report =
+                    runSeed(config, seed, skewed, out.resolve("seed-" + seed), image);
             reports.add(report);
             labels.add(seed + (skewed ? " (n2 +" + config.skewSeconds() + " s)" : ""));
             Files.writeString(out.resolve("summary.md"), Checker.markdown(reports, labels));
@@ -53,6 +82,7 @@ class FaultInjectionTest {
                         .sum();
         // The run's report, not debug output: the task shows standard streams, so the table
         // reaches the console before any assertion below fails.
+        //noinspection JavaPrintToLogpoint
         System.out.println(Files.readString(out.resolve("summary.md")));
         if (config.expect() != Expectation.REPORT) {
             assertThat(safety).as("safety violations").isZero();
@@ -73,41 +103,67 @@ class FaultInjectionTest {
         }
     }
 
-    private Checker.Report runSeed(FaultTestConfig config, long seed, boolean skewed, Path dir)
+    @Test
+    void aRelayThatExecutesBeforeAcknowledgingFailsTheCleanExpectation() throws Exception {
+        FaultTestConfig config = FaultTestConfig.fromSystemProperties();
+        assumeTrue(
+                config.relayImage() != null,
+                "checks the conformance check itself, beside a relay image under test");
+        Path dir = config.reportDir().resolve("broken-relay");
+        Files.createDirectories(dir);
+        FaultTestConfig shortRun =
+                new FaultTestConfig(
+                        config.serverDir(),
+                        dir,
+                        List.of(1L),
+                        BROKEN_RELAY_SECONDS,
+                        config.expect(),
+                        config.skewSeconds(),
+                        config.relayVersion(),
+                        config.relayImage(),
+                        config.brokenRelayDir());
+
+        Checker.Report report =
+                runSeed(
+                        shortRun,
+                        1,
+                        false,
+                        dir.resolve("seed-1"),
+                        new RelayImage(
+                                "BrokenRelay", BrokenRelayImage.build(config.brokenRelayDir())));
+
+        Files.writeString(
+                dir.resolve("summary.md"),
+                Checker.markdown(List.of(report), List.of("1 (BrokenRelay)")));
+        // The run's report, printed before the assertion below can fail.
+        //noinspection JavaPrintToLogpoint
+        System.out.println(Files.readString(dir.resolve("summary.md")));
+        assertThat(report.count("S3a"))
+                .as("calls a relay ran twice because it executed before acknowledging")
+                .isPositive();
+    }
+
+    private Checker.Report runSeed(
+            FaultTestConfig config, long seed, boolean skewed, Path dir, RelayImage image)
             throws Exception {
         Files.createDirectories(dir);
         History history = new History();
         Map<String, Integer> skews = skewed ? Map.of("n2", config.skewSeconds()) : Map.of();
-        List<Fault> faults = FaultSchedule.generate(seed, config.activeSeconds());
-        writeJson(dir.resolve("schedule.json"), faults);
+        List<Fault> faults = new ArrayList<>(FaultSchedule.generate(seed, config.activeSeconds()));
 
-        try (Cluster cluster = new Cluster(config, history, skews, dir)) {
+        try (Cluster cluster = new Cluster(config, history, skews, dir);
+                Relays relays =
+                        image == null
+                                ? new OwnRelays(cluster, history, seed)
+                                : new ImageRelaysUnderTest(cluster, history, seed, dir, image)) {
             cluster.start();
             for (String tenant : TENANTS) {
                 cluster.pushWorkflow(tenant);
             }
-            // t1 runs two relays with disjoint tools, one of them the default relay of a
-            // token without a relay claim; t2 runs one named relay publishing both tools.
-            List<PullRelay> relays =
-                    List.of(
-                            new PullRelay(
-                                    cluster, "t1", null, List.of("record"), history, seed * 31 + 1),
-                            new PullRelay(
-                                    cluster,
-                                    "t1",
-                                    "alt",
-                                    List.of("record_alt"),
-                                    history,
-                                    seed * 31 + 2),
-                            new PullRelay(
-                                    cluster,
-                                    "t2",
-                                    "solo",
-                                    List.of("record", "record_alt"),
-                                    history,
-                                    seed * 31 + 3));
-            relays.forEach(PullRelay::start);
-            Thread.sleep(2000);
+            relays.start();
+            faults.addAll(relays.faults(seed, config.activeSeconds()));
+            faults.sort(Comparator.comparingLong(Fault::atMillis));
+            writeJson(dir.resolve("schedule.json"), faults);
 
             AtomicBoolean active = new AtomicBoolean(true);
             Thread workload =
@@ -121,7 +177,9 @@ class FaultInjectionTest {
                 scheduler.setExecuteExistingDelayedTasksAfterShutdownPolicy(false);
                 for (Fault fault : faults) {
                     scheduler.schedule(
-                            () -> inject(cluster, fault), fault.atMillis(), TimeUnit.MILLISECONDS);
+                            () -> inject(cluster, relays, fault),
+                            fault.atMillis(),
+                            TimeUnit.MILLISECONDS);
                 }
 
                 Thread.sleep(config.activeSeconds() * 1000L);
@@ -142,7 +200,7 @@ class FaultInjectionTest {
             awaitSettled(cluster, history);
 
             Checker.Observed observed = observe(cluster, history);
-            relays.forEach(PullRelay::close);
+            relays.saveLogs();
             cluster.saveAllLogs();
             history.write(dir.resolve("history.json"));
             Checker.Report report = new Checker(observed).check();
@@ -166,8 +224,21 @@ class FaultInjectionTest {
         }
     }
 
-    private static void inject(Cluster cluster, Fault fault) {
+    private static void inject(Cluster cluster, Relays relays, Fault fault) {
         try {
+            if (fault.kind() == FaultSchedule.Kind.KILL_RELAY_REPLICA
+                    || fault.kind() == FaultSchedule.Kind.STOP_RELAY_REPLICA) {
+                // Independent of the nodes: a relay replica dies, or is stopped, whatever
+                // they are doing.
+                if (fault.kind() == FaultSchedule.Kind.KILL_RELAY_REPLICA) {
+                    relays.kill(fault.target());
+                } else {
+                    relays.stop(fault.target());
+                }
+                sleep(fault.durationMillis());
+                relays.replace(fault.target());
+                return;
+            }
             if (!cluster.allAvailable()) {
                 // One impaired node at a time: the liveness invariants assume some node
                 // reaches the DB, and overlapping node faults would test a cluster-wide
@@ -198,6 +269,8 @@ class FaultInjectionTest {
                     cluster.terminate(fault.target());
                     cluster.startNode(fault.target());
                 }
+                case KILL_RELAY_REPLICA, STOP_RELAY_REPLICA ->
+                        throw new IllegalStateException("handled above");
             }
         } catch (Exception e) {
             cluster.history.fault("injection-failed", fault.target(), fault.kind() + ": " + e);
@@ -252,6 +325,151 @@ class FaultInjectionTest {
                 cluster.query(
                         "SELECT tenant_id, execution_id, call_key, created_epoch, created_at, state, outcome_status, relay FROM runtime.tool_intents");
         return new Checker.Observed(history.events(), audit, finalRows, toolAudit, intents);
+    }
+
+    // ----------------------------------------------------------------- relays
+
+    /// The relays of one seed.
+    private interface Relays extends AutoCloseable {
+
+        /// Starts them and returns once every one of them serves.
+        void start() throws Exception;
+
+        /// The relay faults of a seed: none for relays that are not separate processes.
+        List<Fault> faults(long seed, int activeSeconds);
+
+        void kill(String replica);
+
+        void stop(String replica);
+
+        void replace(String replica);
+
+        void saveLogs();
+
+        @Override
+        void close();
+    }
+
+    /// The test's own relays, in this JVM.
+    private static final class OwnRelays implements Relays {
+
+        private final List<PullRelay> relays = new ArrayList<>();
+
+        OwnRelays(Cluster cluster, History history, long seed) {
+            for (int i = 0; i < RELAYS.size(); i++) {
+                ImageRelays.Relay relay = RELAYS.get(i);
+                relays.add(
+                        new PullRelay(
+                                cluster,
+                                relay.tenant(),
+                                relay.name(),
+                                relay.tools(),
+                                history,
+                                seed * 31 + i + 1));
+            }
+        }
+
+        @Override
+        public void start() throws InterruptedException {
+            relays.forEach(PullRelay::start);
+            Thread.sleep(2000);
+        }
+
+        @Override
+        public List<Fault> faults(long seed, int activeSeconds) {
+            return List.of();
+        }
+
+        @Override
+        public void kill(String replica) {
+            throw new UnsupportedOperationException("the test's own relays are not killed");
+        }
+
+        @Override
+        public void stop(String replica) {
+            throw new UnsupportedOperationException("the test's own relays are not stopped");
+        }
+
+        @Override
+        public void replace(String replica) {
+            throw new UnsupportedOperationException("the test's own relays are not killed");
+        }
+
+        @Override
+        public void saveLogs() {}
+
+        @Override
+        public void close() {
+            relays.forEach(PullRelay::close);
+        }
+    }
+
+    /// A relay image's replicas, with the load balancer and the MCP server they reach.
+    private static final class ImageRelaysUnderTest implements Relays {
+
+        private final History history;
+        private final LoadBalancer balancer;
+        private final RecordingMcpServer recorder;
+        private final ImageRelays replicas;
+
+        ImageRelaysUnderTest(
+                Cluster cluster, History history, long seed, Path dir, RelayImage image)
+                throws Exception {
+            this.history = history;
+            this.balancer = new LoadBalancer(cluster, history, seed);
+            Map<String, List<String>> tools = new LinkedHashMap<>();
+            RELAYS.forEach(relay -> tools.put(relay.path(), relay.tools()));
+            this.recorder = new RecordingMcpServer(history, seed, tools);
+            Testcontainers.exposeHostPorts(balancer.port(), recorder.port());
+            this.replicas =
+                    new ImageRelays(
+                            image.build(), image.name(), cluster, balancer, recorder, dir, RELAYS);
+        }
+
+        @Override
+        public void start() throws InterruptedException {
+            replicas.start();
+            if (!balancer.awaitPolling(replicas.subjects(), RELAYS_UP)) {
+                replicas.saveAllLogs();
+                throw new IllegalStateException(
+                        "Not every relay replica polled successfully within "
+                                + RELAYS_UP.toSeconds()
+                                + " s; see the relay logs under the seed's logs/");
+            }
+            history.fault("relays-up", null, String.join(",", replicas.subjects()));
+        }
+
+        @Override
+        public List<Fault> faults(long seed, int activeSeconds) {
+            return FaultSchedule.relayFaults(seed, activeSeconds, replicas.replicaIds());
+        }
+
+        @Override
+        public void kill(String replica) {
+            replicas.kill(replica);
+        }
+
+        @Override
+        public void stop(String replica) {
+            replicas.stop(replica);
+        }
+
+        @Override
+        public void replace(String replica) {
+            replicas.replace(replica);
+        }
+
+        @Override
+        public void saveLogs() {
+            replicas.saveAllLogs();
+        }
+
+        @Override
+        public void close() {
+            replicas.close();
+            recorder.close();
+            balancer.close();
+        }
     }
 
     private static void writeJson(Path file, Object value) throws Exception {

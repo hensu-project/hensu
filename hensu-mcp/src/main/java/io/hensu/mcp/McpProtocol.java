@@ -63,6 +63,9 @@ public final class McpProtocol {
     /// Header carrying a legacy server's session identifier.
     public static final String HEADER_SESSION_ID = "Mcp-Session-Id";
 
+    /// The notification a server sends when the tools it lists have changed.
+    public static final String TOOLS_LIST_CHANGED = "notifications/tools/list_changed";
+
     /// JSON-RPC code for a header that disagrees with the body.
     public static final int HEADER_MISMATCH = -32020;
 

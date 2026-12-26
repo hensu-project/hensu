@@ -43,6 +43,15 @@ import java.util.StringJoiner;
 /// grow a constant is an open design question about `ToolCallStatus` itself,
 /// to be settled there rather than in this renderer.
 ///
+/// ### Input Required
+/// A server on revision 2026-07-28 may answer `tools/call` with an
+/// `InputRequiredResult` – `resultType: "input_required"`, the questions it needs
+/// answered in `inputRequests`, and an opaque `requestState` to echo on a retry –
+/// instead of a result. Neither runtime can answer it yet, so it is a
+/// {@link ToolCallStatus#FAILURE} naming what the server asked for, never an empty
+/// success. `requestState` is the server's own, integrity-protected and
+/// secret-shaped, and is never rendered.
+///
 /// @see ToolCallResult for the result this feeds
 public final class McpResultRenderer {
 
@@ -52,6 +61,9 @@ public final class McpResultRenderer {
     private static final String IS_ERROR_KEY = "isError";
     private static final String TYPE_KEY = "type";
     private static final String TEXT_TYPE = "text";
+    private static final String RESULT_TYPE_KEY = "resultType";
+    private static final String COMPLETE = "complete";
+    private static final String INPUT_REQUESTS_KEY = "inputRequests";
 
     private McpResultRenderer() {
         // Utility class
@@ -67,6 +79,14 @@ public final class McpResultRenderer {
     /// @param response the parsed MCP response, may be null
     /// @return the result, never null
     public static ToolCallResult toResult(String toolName, Map<String, Object> response) {
+        if (isInputRequired(response)) {
+            return ToolCallResult.of(
+                    toolName,
+                    ToolCallStatus.FAILURE,
+                    null,
+                    inputRequired(toolName, response),
+                    null);
+        }
         String rendered = render(response);
         return isError(response)
                 ? ToolCallResult.of(toolName, ToolCallStatus.FAILURE, null, rendered, null)
@@ -96,6 +116,35 @@ public final class McpResultRenderer {
             }
         }
         return joiner.toString();
+    }
+
+    /// Returns whether the response asks for more input instead of answering.
+    ///
+    /// Any `resultType` other than `complete` is such an answer; a response without
+    /// one is complete, as an earlier-protocol server's always is.
+    ///
+    /// @param response the parsed MCP response, may be null
+    /// @return true if the response is not a complete result
+    public static boolean isInputRequired(Map<String, Object> response) {
+        return response != null
+                && response.get(RESULT_TYPE_KEY) instanceof String type
+                && !COMPLETE.equals(type);
+    }
+
+    /// Says what the server asked for, leaving its `requestState` out.
+    private static String inputRequired(String toolName, Map<String, Object> response) {
+        String preface =
+                "MCP tool '"
+                        + toolName
+                        + "' did not answer: the server returned resultType \""
+                        + response.get(RESULT_TYPE_KEY)
+                        + "\", asking for more input, and this client cannot supply it yet"
+                        + " (multi-round-trip requests are not supported).";
+        Object requests = response.get(INPUT_REQUESTS_KEY);
+        if (requests instanceof Map<?, ?> asked && !asked.isEmpty()) {
+            return preface + " The server asked for: " + toJson(asked);
+        }
+        return preface + " The server asked to be called again with its request state.";
     }
 
     /// Returns whether the response reports a tool-side error.
@@ -139,7 +188,7 @@ public final class McpResultRenderer {
         return value != null ? value.toString() : "";
     }
 
-    private static String toJson(Map<String, Object> response) {
+    private static String toJson(Map<?, ?> response) {
         try {
             return MAPPER.writeValueAsString(response);
         } catch (JsonProcessingException e) {

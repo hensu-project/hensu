@@ -95,6 +95,24 @@ public interface McpConnection {
         return getEndpoint();
     }
 
+    /// Registers what to run when the server announces that its tool list changed.
+    ///
+    /// The announcement is the MCP notification `notifications/tools/list_changed`.
+    /// It reaches a client only over a channel that carries server-to-client messages
+    /// and only from a server that advertises `tools.listChanged`, so a caller that
+    /// keeps a catalog must still rebuild it on its own schedule; the listener only
+    /// makes a change visible sooner. A transport that cannot receive the
+    /// notification ignores the registration.
+    ///
+    /// @apiNote The listener runs on the transport's reader thread and must return
+    ///     quickly – signal another thread rather than call the server from it, or
+    ///     the response the call waits for is never read.
+    /// @param listener what to run on each announcement, not null; replaces any
+    ///     listener registered before
+    default void onToolsChanged(Runnable listener) {
+        // A transport without a server-to-client channel never hears the notification.
+    }
+
     /// Descriptor for an MCP tool.
     ///
     /// @param name the tool name

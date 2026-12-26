@@ -209,7 +209,7 @@ final class PullRelay implements AutoCloseable {
                             "ack delayed past the offer (injected)"));
             sleep(LATE_ACK_MILLIS);
         }
-        int ack = untilAnswered("/mcp/v1/tasks/" + token + "/ack", "");
+        int ack = untilAnswered(RelayProtocol.ackPath(token), "");
         history.add(
                 new History.Event(
                         History.now(),
@@ -219,7 +219,7 @@ final class PullRelay implements AutoCloseable {
                         execution,
                         token,
                         key,
-                        null,
+                        late ? Checker.LATE : null,
                         null,
                         ack,
                         null));
@@ -233,7 +233,7 @@ final class PullRelay implements AutoCloseable {
             // Cancelled before the effect: the call did not run, and nobody reads the answer.
             history.connect(tenant, null, 0, "cancelled before effect " + key);
             untilAnswered(
-                    "/mcp/v1/tasks/" + token + "/complete",
+                    RelayProtocol.completePath(token),
                     "{\"error\":{\"code\":-32800,\"message\":\"cancelled\"}}");
             return;
         }
@@ -252,7 +252,7 @@ final class PullRelay implements AutoCloseable {
                         name));
         int complete =
                 untilAnswered(
-                        "/mcp/v1/tasks/" + token + "/complete",
+                        RelayProtocol.completePath(token),
                         "{\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"recorded "
                                 + arguments.get("node")
                                 + "\"}],\"isError\":false}}");

@@ -227,4 +227,28 @@ class JsonRpcTest {
             assertThat(jsonRpc.isRequest("not json")).isFalse();
         }
     }
+
+    @Nested
+    class LosslessNumbers {
+
+        /// A relay hands on arguments and results it does not interpret; read as
+        /// doubles, an amount past 17 significant digits or a decimal's trailing zero
+        /// reached the other side changed.
+        @Test
+        void shouldCarryEveryDigitOfAResultThroughParseAndWrite() throws Exception {
+            ObjectMapper lossless = JsonRpc.newMapper();
+            JsonRpc codec = new JsonRpc(lossless);
+
+            Map<String, Object> result =
+                    codec.parseResult(
+                            "{\"jsonrpc\":\"2.0\",\"id\":\"1\",\"result\":"
+                                    + "{\"amount\":12345678901234567.89,\"rate\":0.10,"
+                                    + "\"count\":12345678901234567890}}");
+
+            assertThat(lossless.writeValueAsString(result))
+                    .isEqualTo(
+                            "{\"amount\":12345678901234567.89,\"rate\":0.10,"
+                                    + "\"count\":12345678901234567890}");
+        }
+    }
 }

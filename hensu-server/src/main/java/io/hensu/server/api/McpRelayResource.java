@@ -51,7 +51,9 @@ import org.jboss.logging.Logger;
 /// 1. publishes its catalog – `PUT /mcp/v1/catalog` `{version, tools}`;
 /// 2. long-polls for work – `POST /mcp/v1/poll` `{catalogVersion, max, waitMs, holding}`,
 ///    answered with offers and cancellations `{tasks: [{token, key, tool, arguments,
-///    deadlineMs}], cancel: [token]}`, possibly both empty;
+///    deadlineMs}], cancel: [token]}`, possibly both empty. A relay running as many calls
+///    as it may polls with `max` 0: it is offered nothing, and the poll still keeps its
+///    catalog version live and answers `holding`;
 /// 3. acknowledges each offer before executing it – `POST /mcp/v1/tasks/{token}/ack`:
 ///    `204` with `Hensu-Call-Budget-Ms` means execute within that budget, `409` means do
 ///    not;
@@ -216,7 +218,7 @@ public class McpRelayResource {
             throw new BadRequestException("A poll names the catalog version it serves");
         }
         Set<String> holding = holding(request.path(RelayProtocol.HOLDING));
-        int max = Math.clamp(request.path(RelayProtocol.MAX).asInt(8), 1, MAX_BATCH);
+        int max = Math.clamp(request.path(RelayProtocol.MAX).asInt(8), 0, MAX_BATCH);
         long waitMillis =
                 Math.clamp(
                         request.path(RelayProtocol.WAIT_MS).asLong(pollWait.toMillis()),

@@ -475,7 +475,14 @@ public final class McpConfig {
     /// An address in `127.0.0.0/8` must be a literal: a DNS name such as
     /// `127.example.com` resolves wherever its owner points it, so matching on
     /// the prefix would send plaintext credentials across the network.
-    private static boolean isLoopback(String host) {
+    ///
+    /// The rule every plaintext `http:` endpoint is held to, so a relay judges its
+    /// server URL as `relay.yaml` judges an MCP server's.
+    ///
+    /// @param host the host as a URL spells it, brackets of an IPv6 literal allowed,
+    ///     not null
+    /// @return true for `localhost`, `::1` and a literal in `127.0.0.0/8`
+    public static boolean isLoopback(String host) {
         String bare = host.toLowerCase(Locale.ROOT).replace("[", "").replace("]", "");
         return bare.equals("localhost")
                 || bare.equals("::1")

@@ -14,10 +14,12 @@ for "fix" or "skip"; report all findings and fixes together at the end.
 2. **DSL** — `hensu-dsl/README.md` + `docs/dsl-reference.md`
 3. **Server** — `hensu-server/README.md` + `docs/developer-guide-server.md`
 4. **Serialization** — `hensu-serialization/README.md` + `docs/developer-guide-serialization.md`
-5. **CLI** — `hensu-cli/README.md`
-6. **Architecture** — `docs/unified-architecture.md`
-7. **Cross-cutting** — `AGENTS.md`
-8. **Root** — `README.md`
+5. **MCP** — `hensu-mcp/README.md`
+6. **CLI** — `hensu-cli/README.md`
+7. **Relay** — `hensu-relay/README.md`
+8. **Architecture** — `docs/unified-architecture.md` + `docs/multi-node-execution-protocol.md`
+9. **Cross-cutting** — `AGENTS.md`
+10. **Root** — `README.md`
 
 ## Per-step procedure
 

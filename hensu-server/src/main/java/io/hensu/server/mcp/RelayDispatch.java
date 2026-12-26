@@ -12,6 +12,10 @@ import java.util.function.BooleanSupplier;
 
 /// Answers a relay's long poll: the calls to offer it and the held calls to cancel.
 ///
+/// A poll asking for no offer – `max` 0, from a relay running as many calls as it may – is
+/// offered nothing and waits for a cancellation alone; it still names the catalog version,
+/// which keeps that version live, and that is what such a poll is for.
+///
 /// A poll answers as soon as it has an offer or a cancellation, when its wait runs out, or
 /// when this node starts draining. Nothing is written to answer it: offers are made by
 /// {@link ToolIntents#offer} and cancellations are derived from the rows each time by
@@ -89,7 +93,7 @@ public class RelayDispatch {
     /// @param relay the caller's relay, not null
     /// @param version the catalog version the relay serves, not null
     /// @param holding the offer tokens of the calls the relay runs, not null
-    /// @param max the most offers to make, positive
+    /// @param max the most offers to make, not negative; 0 offers nothing
     /// @param wait the longest to wait for an offer or a cancellation, not negative, not null
     /// @return {@link Poll.NotLive} when the relay does not hold `version` live, else the
     ///     answer, never null; an interrupted poll answers empty and leaves the thread's
@@ -107,7 +111,8 @@ public class RelayDispatch {
         long deadline = System.nanoTime() + wait.toNanos();
         while (true) {
             ClusterSignals.Waiter waiter = signals.intentWaiter(tenantId, relay);
-            List<Offer> offers = intents.offer(tenantId, relay, version, max);
+            List<Offer> offers =
+                    max == 0 ? List.of() : intents.offer(tenantId, relay, version, max);
             Set<String> cancel =
                     holding.isEmpty() ? Set.of() : intents.unwanted(tenantId, relay, holding);
             long remaining = deadline - System.nanoTime();

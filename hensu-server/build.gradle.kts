@@ -74,6 +74,10 @@ dependencies {
 //       (builds this server first)
 //   ./gradlew :hensu-server:multiNodeFaultTest -PmultiNodeFaultTest.serverDir=<quarkus-app>
 //       (runs a prebuilt server)
+//   ./gradlew :hensu-server:multiNodeFaultTest -PmultiNodeFaultTest.relayImage=<image>
+//       (runs a relay image – hensu-relay, or a tenant's own – in place of the test's
+//       relay, against a recording MCP server, and kills or stops its replicas on the
+//       schedule)
 val multiNodeFaultTest: SourceSet by sourceSets.creating
 
 dependencies {
@@ -90,6 +94,25 @@ dependencies {
     "multiNodeFaultTestImplementation"("com.fasterxml.jackson.core:jackson-databind")
     "multiNodeFaultTestRuntimeOnly"("org.junit.platform:junit-platform-launcher")
     "multiNodeFaultTestRuntimeOnly"("org.slf4j:slf4j-simple:2.0.16")
+}
+
+// BrokenRelay, a relay that executes before acknowledging: beside a relay image, the fault
+// test runs it as an image of its own to show that the conformance check can fail. It is a
+// source set of its own, compiled against the JDK and Jackson alone, so nothing a supported
+// relay is built from can reach it; brokenRelayDist lays out its classes and jars as the
+// image copies them.
+val brokenRelay: SourceSet by sourceSets.creating
+
+dependencies {
+    "brokenRelayImplementation"(platform("io.quarkus.platform:quarkus-bom:3.35.2"))
+    "brokenRelayImplementation"("com.fasterxml.jackson.core:jackson-databind")
+}
+
+val brokenRelayDist by tasks.registering(Sync::class) {
+    description = "Lays out BrokenRelay's classes and jars for the fault test's image."
+    from(brokenRelay.output) { into("classes") }
+    from(configurations.named(brokenRelay.runtimeClasspathConfigurationName)) { into("lib") }
+    into(layout.buildDirectory.dir("broken-relay"))
 }
 
 tasks.register<Test>("multiNodeFaultTest") {
@@ -119,6 +142,11 @@ tasks.register<Test>("multiNodeFaultTest") {
         "multiNodeFaultTest.reportDir",
         layout.buildDirectory.dir("multi-node-fault-test").get().asFile.absolutePath,
     )
+    dependsOn(brokenRelayDist)
+    systemProperty(
+        "multiNodeFaultTest.brokenRelayDir",
+        brokenRelayDist.get().destinationDir.absolutePath,
+    )
     // The version the test's relays send; the server under test must serve it.
     systemProperty(
         "multiNodeFaultTest.relayVersion",
@@ -126,7 +154,7 @@ tasks.register<Test>("multiNodeFaultTest") {
             .orElse(project.version.toString())
             .get(),
     )
-    listOf("seeds", "seconds", "expect", "skew").forEach { key ->
+    listOf("seeds", "seconds", "expect", "skew", "relayImage").forEach { key ->
         providers.gradleProperty("multiNodeFaultTest.$key").orNull?.let {
             systemProperty("multiNodeFaultTest.$key", it)
         }

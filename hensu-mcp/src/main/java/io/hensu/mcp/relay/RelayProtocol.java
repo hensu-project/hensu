@@ -30,6 +30,9 @@ public final class RelayProtocol {
     /// Path of the long poll.
     public static final String POLL_PATH = "/mcp/v1/poll";
 
+    /// Prefix of the paths that acknowledge and complete one offer.
+    public static final String TASKS_PATH = "/mcp/v1/tasks/";
+
     /// The relay's release, `major.minor[.patch][-qualifier]`, on every request.
     public static final String VERSION_HEADER = "Hensu-Relay-Version";
 
@@ -40,6 +43,11 @@ public final class RelayProtocol {
     /// On the `204` answering an ack: milliseconds left until the call deadline, by the
     /// server's database clock. The relay anchors it at receipt on its monotonic clock.
     public static final String CALL_BUDGET_HEADER = "Hensu-Call-Budget-Ms";
+
+    /// The `_meta` key under which a relay hands an MCP server the offer's
+    /// {@value #KEY}, so the call can be correlated and de-duplicated across the
+    /// server's audit, the relay's audit and the MCP server's own logs.
+    public static final String CALL_KEY_META = "io.hensu/callKey";
 
     /// The token claim naming the relay; absent means {@value #DEFAULT_RELAY}.
     public static final String RELAY_CLAIM = "hensu_relay";
@@ -62,7 +70,9 @@ public final class RelayProtocol {
     /// Poll body: the catalog version the relay serves.
     public static final String CATALOG_VERSION = "catalogVersion";
 
-    /// Poll body: how many offers the relay takes at most.
+    /// Poll body: how many offers the relay takes at most. `0` takes none: a relay running
+    /// as many calls as it may still polls, because a poll is what keeps its catalog
+    /// version live and what reports its `holding`.
     public static final String MAX = "max";
 
     /// Poll body: how long the poll may wait for work, in milliseconds.
@@ -130,4 +140,20 @@ public final class RelayProtocol {
     public static final int MAX_HOLDING = 1000;
 
     private RelayProtocol() {}
+
+    /// Returns the path that acknowledges an offer.
+    ///
+    /// @param token the offer token, not null
+    /// @return the path, never null
+    public static String ackPath(String token) {
+        return TASKS_PATH + token + "/ack";
+    }
+
+    /// Returns the path that completes an acknowledged call.
+    ///
+    /// @param token the offer token, not null
+    /// @return the path, never null
+    public static String completePath(String token) {
+        return TASKS_PATH + token + "/complete";
+    }
 }

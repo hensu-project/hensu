@@ -18,13 +18,14 @@ sudo install -m 644 tools/apparmor/bwrap /etc/apparmor.d/bwrap
 sudo apparmor_parser -r /etc/apparmor.d/bwrap
 ```
 
-Modules: `hensu-core`, `hensu-dsl`, `hensu-serialization`, `hensu-mcp`, `hensu-langchain4j-adapter`, `hensu-cli`, `hensu-server`.
+Modules: `hensu-core`, `hensu-dsl`, `hensu-serialization`, `hensu-mcp`, `hensu-langchain4j-adapter`, `hensu-cli`, `hensu-server`, `hensu-relay`.
 
 Dependency flow — `hensu-core` is the root and depends on nothing; every other module points at it:
 
 - `dsl → core`, `serialization → core`, `mcp → core`, `langchain4j-adapter → core`
 - `cli → dsl, serialization, mcp, langchain4j-adapter`
 - `server → core, serialization, mcp, langchain4j-adapter`
+- `relay → mcp` – the tenant-hosted MCP relay, a deployable of its own: it pulls tool calls from a server and runs them against the tenant's MCP servers, and depends on nothing in `hensu-server`
 
 `cli` and `server` are the **two execution runtimes** and share everything beneath them, `hensu-mcp` included — MCP is not a server-only concern.
 

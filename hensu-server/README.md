@@ -234,7 +234,9 @@ flowchart LR
 | `POST` | `/mcp/v1/tasks/{token}/ack`      | Acknowledge an offer before executing it; 204 execute, 409 do not                                                                            |
 | `POST` | `/mcp/v1/tasks/{token}/complete` | Record the outcome: `{"result": {...}}` or `{"error": {...}}`; 409 when already settled, 404 for an unknown token                            |
 
-The [Spring reference client](../integrations/spring-reference-client/README.md) implements the relay.
+[`hensu-relay`](../hensu-relay/README.md) implements the relay as a deployable of its own; the
+[Spring reference client](../integrations/spring-reference-client/README.md) implements it inside an
+application.
 
 ### Event Streaming (SSE)
 
@@ -441,7 +443,7 @@ hensu-server/
 │   │   ├── LoggingExecutionListener.java  # Structured log output for node lifecycle, tool audit, transition warnings
 │   │   ├── ToolStreamingExecutionListener.java # Republishes tool audit events onto the execution's SSE stream
 │   │   └── ToolAuditListener.java         # One durable row per settled tool call; pairs request to outcome by call id
-│   ├── dev/                               # Dev-only handlers (excluded from prod image)
+│   ├── dev/                               # Dev-only handlers (offered in the dev profile only)
 │   │   └── SleepHandler.java              # Simulates long-running node for crash-recovery tests
 │   ├── health/
 │   │   └── DrainingReadinessCheck.java    # Not ready while draining or without the database
@@ -508,6 +510,7 @@ hensu-server/
         ├── validation/
         └── workflow/
 └── src/multiNodeFaultTest/java/           # Fault-injection test: two nodes, relays, faults (not part of check)
+└── src/brokenRelay/java/                  # BrokenRelay: executes before acknowledging; the fault test's negative control
 ```
 
 ## Testing

@@ -365,6 +365,7 @@ flowchart LR
 | **[hensu-server](hensu-server/README.md)**                 | Multi-tenant GraalVM native server. Tenant relays pull MCP tool calls from any node. SSE execution event streaming.                                                                                                          |
 | **[hensu-serialization](hensu-serialization/README.md)**   | Jackson-based JSON serialization shared by the CLI and server.                                                                                                                                                               |
 | **[hensu-mcp](hensu-mcp/README.md)**                       | Runtime-agnostic MCP protocol layer. JSON-RPC messages, schema conversion, result rendering, `mcp.yaml` grammar, tool catalog.                                                                                               |
+| **[hensu-relay](hensu-relay/README.md)**                   | Tenant-hosted MCP relay. Publishes a tenant's MCP servers to a Hensu server and runs the tool calls its workflows make; opens no inbound port.                                                                               |
 | **[hensu-langchain4j-adapter](hensu-langchain4j-adapter)** | Bridges the `hensu-core` Agent abstraction with LangChain4j `ChatModel` implementations.                                                                                                                                     |
 
 ---

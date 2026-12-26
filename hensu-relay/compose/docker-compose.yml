@@ -1,0 +1,67 @@
+# hensu-relay on one host: the relay and an MCP server beside it, each in its own container.
+#
+# The MCP server is a sidecar: it shares the relay's network namespace, as a container in
+# the relay's Kubernetes pod would, so the relay reaches it over Streamable HTTP on
+# localhost – plaintext http: is accepted only on loopback – and nothing else reaches it
+# at all. The namespace belongs to a pause container, as a pod's belongs to Kubernetes'
+# own: a namespace owned by the relay would be replaced whenever the relay restarted,
+# leaving the sidecar in the old one and unreachable until it was recreated too. The
+# sidecar shares no filesystem with the relay, so it never sees the relay's token or
+# secrets; run every server that touches untrusted input this way rather than over stdio.
+#
+#   ./gradlew :hensu-relay:quarkusBuild -Dquarkus.container-image.build=true
+#   HENSU_SERVER_URL=https://hensu.example.com docker compose -f hensu-relay/compose/docker-compose.yml up
+#
+# The token is a relay token (groups: hensu-relay, hensu_relay: the relay's name) minted
+# with dev/gen-jwt.sh, in a file named `token` in HENSU_RELAY_TOKEN_DIR (./secrets by
+# default). The directory, not the file, is mounted, so replacing the file – an editor's
+# save, `mv` – reaches the relay, which reads a new token without a restart. The relay
+# runs as uid 65532, so the file must be readable by it: `chmod 0644`, or group 65532
+# with `chmod 0640`.
+#
+# The server URL must be https:, or http: on loopback. A server reached over plaintext
+# http: elsewhere – a dev server on this host, which the relay sees as
+# host.docker.internal – needs HENSU_RELAY_ALLOW_PLAINTEXT=true. A server in the `inmem`
+# profile turns authentication off and reads no token, so any non-empty token file will
+# do there. The readiness probe answers on http://127.0.0.1:8091/q/health/ready, liveness
+# on /q/health/live, metrics on /q/metrics – on this host's loopback only.
+services:
+  # Holds the network namespace the relay and its sidecars share, and nothing else.
+  netns:
+    image: registry.k8s.io/pause:3.10
+    ports:
+      - "127.0.0.1:8091:8091"
+    # A server on the host (a dev server on localhost:8080) is host.docker.internal here
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    restart: unless-stopped
+
+  relay:
+    image: hensu/hensu-relay:0.1.0-SNAPSHOT
+    network_mode: "service:netns"
+    depends_on:
+      - netns
+    environment:
+      HENSU_RELAY_SERVER_URL: ${HENSU_SERVER_URL:?set HENSU_SERVER_URL to the Hensu server}
+      HENSU_RELAY_ALLOW_PLAINTEXT: ${HENSU_RELAY_ALLOW_PLAINTEXT:-false}
+      HENSU_RELAY_TOKEN_FILE: /run/secrets/hensu-relay/token
+      HENSU_RELAY_CONFIG: /etc/hensu-relay/relay.yaml
+    volumes:
+      - ./relay.yaml:/etc/hensu-relay/relay.yaml:ro
+      - ${HENSU_RELAY_TOKEN_DIR:-./secrets}:/run/secrets/hensu-relay:ro
+    restart: unless-stopped
+    # The relay drains acknowledged calls for up to 60 s, then takes a few seconds to
+    # report any it had to stop; a shorter grace would cut the drain off.
+    stop_grace_period: 75s
+
+  # The reference `everything` server, pinned to the release that speaks MCP 2026-07-28
+  # by the same package-lock the hensu-mcp revision suite builds it from.
+  everything:
+    build:
+      context: ../../hensu-mcp/src/mcpRevisionTest/docker/everything/2026-07-28
+      dockerfile: ../Dockerfile
+    command: ["streamableHttp"]
+    network_mode: "service:netns"
+    depends_on:
+      - netns
+    restart: unless-stopped

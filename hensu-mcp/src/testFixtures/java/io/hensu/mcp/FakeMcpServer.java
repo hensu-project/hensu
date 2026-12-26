@@ -55,6 +55,8 @@ import java.util.concurrent.CountDownLatch;
 /// Calling the tool named `cancelled` reports the request ids every
 /// `notifications/cancelled` so far named, which is how the cancellation test
 /// reads what crossed the pipe.
+/// Calling the tool named `announce` first sends `notifications/tools/list_changed`,
+/// as a server whose catalog just changed would, and then answers the call.
 ///
 /// @implNote **Not part of the published module.** Test fixture only.
 public final class FakeMcpServer {
@@ -138,6 +140,10 @@ public final class FakeMcpServer {
             }
             if (slowStartMs > 0 && "initialize".equals(method)) {
                 sleep(slowStartMs);
+            }
+            if ("tools/call".equals(method) && "announce".equals(field(line, "name"))) {
+                out.println(
+                        "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/tools/list_changed\"}");
             }
             out.println(respond(id, method, line, cancelled, announcesRevision, declaresTools));
             if (method.equals(deafAfter)) {

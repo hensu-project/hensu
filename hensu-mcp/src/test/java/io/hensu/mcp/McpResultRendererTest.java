@@ -144,4 +144,62 @@ class McpResultRendererTest {
             assertThat(result.output()).isEqualTo("ok");
         }
     }
+
+    @Nested
+    class InputRequired {
+
+        /// A 2026-07-28 server that needs input answers with no content and no isError;
+        /// rendered as content it reached the agent as an empty SUCCESS.
+        @Test
+        void shouldFailNamingWhatTheServerAskedForAndNeverItsState() {
+            Map<String, Object> response =
+                    Map.of(
+                            "resultType",
+                            "input_required",
+                            "inputRequests",
+                            Map.of(
+                                    "confirm",
+                                    Map.of(
+                                            "method",
+                                            "elicitation/create",
+                                            "params",
+                                            Map.of("message", "Delete the branch?"))),
+                            "requestState",
+                            "opaque-server-state");
+
+            ToolCallResult result = McpResultRenderer.toResult("cleanup", response);
+
+            assertThat(result.status()).isEqualTo(ToolCallStatus.FAILURE);
+            assertThat(result.error())
+                    .contains("cleanup", "input_required", "Delete the branch?")
+                    .doesNotContain("opaque-server-state");
+        }
+
+        @Test
+        void shouldFailAStateOnlyAnswerSayingItWantsToBeCalledAgain() {
+            ToolCallResult result =
+                    McpResultRenderer.toResult(
+                            "cleanup",
+                            Map.of("resultType", "input_required", "requestState", "s3cr3t"));
+
+            assertThat(result.status()).isEqualTo(ToolCallStatus.FAILURE);
+            assertThat(result.error())
+                    .contains("called again with its request state")
+                    .doesNotContain("s3cr3t");
+        }
+
+        @Test
+        void shouldTreatAnExplicitlyCompleteResultAsAnAnswer() {
+            ToolCallResult result =
+                    McpResultRenderer.toResult(
+                            "lookup",
+                            Map.of(
+                                    "resultType",
+                                    "complete",
+                                    "content",
+                                    List.of(Map.of("type", "text", "text", "ok"))));
+
+            assertThat(result.status()).isEqualTo(ToolCallStatus.SUCCESS);
+        }
+    }
 }

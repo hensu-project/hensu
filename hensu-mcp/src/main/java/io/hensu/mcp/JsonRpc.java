@@ -1,8 +1,11 @@
 package io.hensu.mcp;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.cfg.JsonNodeFeature;
+import com.fasterxml.jackson.databind.json.JsonMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import java.util.Map;
 import java.util.Objects;
@@ -32,6 +35,22 @@ public class JsonRpc {
     /// @param mapper the mapper used to build and read messages, not null
     public JsonRpc(ObjectMapper mapper) {
         this.mapper = Objects.requireNonNull(mapper, "mapper must not be null");
+    }
+
+    /// Creates the mapper MCP messages are read and written with.
+    ///
+    /// Numbers survive a round trip unchanged: a fraction is read as a `BigDecimal`
+    /// rather than a `double`, and its trailing zeros are kept. The arguments a caller
+    /// forwards and the result it hands on therefore carry the digits the other side
+    /// sent – `0.10`, an amount past a double's 17 significant digits – rather than a
+    /// binary approximation of them. Integers are exact under any mapper.
+    ///
+    /// @return a new mapper, never null
+    public static ObjectMapper newMapper() {
+        return JsonMapper.builder()
+                .enable(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS)
+                .disable(JsonNodeFeature.STRIP_TRAILING_BIGDECIMAL_ZEROES)
+                .build();
     }
 
     /// Creates a JSON-RPC request (expects a response).

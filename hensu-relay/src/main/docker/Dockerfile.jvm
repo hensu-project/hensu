@@ -1,0 +1,26 @@
+# hensu-relay, JVM image.
+#
+#   ./gradlew :hensu-relay:quarkusBuild -Dquarkus.container-image.build=true
+#
+# Distroless and non-root: the image holds a JRE and the relay, nothing else. It carries
+# no language runtime, so a relay that launches stdio MCP servers through npx or uvx is
+# built on top of it (or run where those runtimes are installed); a server that touches
+# untrusted input runs as its own container instead, reached over Streamable HTTP, so it
+# never shares the relay's token or secrets.
+#
+# Configure it with environment variables: HENSU_RELAY_SERVER_URL, HENSU_RELAY_TOKEN_FILE
+# (mount the token as a file), HENSU_RELAY_SECRETS_DIR, and HENSU_RELAY_CONFIG for
+# relay.yaml.
+FROM gcr.io/distroless/java25-debian13:nonroot
+
+WORKDIR /deployments
+COPY build/quarkus-app/lib/ /deployments/lib/
+COPY build/quarkus-app/*.jar /deployments/
+COPY build/quarkus-app/app/ /deployments/app/
+COPY build/quarkus-app/quarkus/ /deployments/quarkus/
+
+ENV HENSU_RELAY_CONFIG=/etc/hensu-relay/relay.yaml \
+    HENSU_RELAY_WORKDIR=/home/nonroot
+
+EXPOSE 8091
+ENTRYPOINT ["java", "--enable-preview", "-XX:MaxRAMPercentage=75", "-jar", "/deployments/quarkus-run.jar"]

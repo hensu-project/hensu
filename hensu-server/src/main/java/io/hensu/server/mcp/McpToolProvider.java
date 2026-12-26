@@ -9,6 +9,7 @@ import io.hensu.core.tool.ToolCallResult;
 import io.hensu.core.tool.ToolCallStatus;
 import io.hensu.core.tool.ToolDefinition;
 import io.hensu.core.tool.ToolProvider;
+import io.hensu.mcp.JsonRpc;
 import io.hensu.mcp.McpResultRenderer;
 import io.hensu.server.execution.RunContext;
 import io.hensu.server.execution.RunHandle;
@@ -53,7 +54,7 @@ import org.jboss.logging.Logger;
 public class McpToolProvider implements ToolProvider {
 
     private static final Logger LOG = Logger.getLogger(McpToolProvider.class);
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON = JsonRpc.newMapper();
     private static final TypeReference<Map<String, Object>> MAP_TYPE = new TypeReference<>() {};
     private static final Duration RECHECK = Duration.ofSeconds(1);
 

@@ -117,7 +117,7 @@ public final class StreamableHttpMcpConnection implements McpConnection {
             Set<String> allowedHosts,
             HttpClient client) {
         this.spec = spec;
-        this.mapper = new ObjectMapper();
+        this.mapper = JsonRpc.newMapper();
         this.jsonRpc = new JsonRpc(mapper);
         this.exchanger = new HttpExchanger(spec, credential, allowedHosts, client, jsonRpc);
         this.serverInfo = spec.host();
@@ -258,6 +258,19 @@ public final class StreamableHttpMcpConnection implements McpConnection {
     @Override
     public boolean isConnected() {
         return !closed;
+    }
+
+    /// Registers what to run when the server sends `notifications/tools/list_changed`.
+    ///
+    /// Streamable HTTP carries a message from the server only on the response
+    /// stream of a request this client sent, so the notification is heard while a
+    /// call is answered as a stream and missed at any other time; a caller that
+    /// keeps a catalog still rebuilds it on its own schedule.
+    ///
+    /// @param listener what to run, on the thread reading the stream, not null
+    @Override
+    public void onToolsChanged(Runnable listener) {
+        exchanger.onToolsChanged(listener);
     }
 
     /// Releases the session, where the era has one, and stops accepting calls.
