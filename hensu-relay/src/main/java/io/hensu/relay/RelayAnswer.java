@@ -164,6 +164,7 @@ public final class RelayAnswer {
     /// An answer the protocol does not define for this request.
     ///
     /// @param status the HTTP status
-    /// @param detail an excerpt of the body, for a log line, not null
+    /// @param detail an excerpt of the body with its line breaks removed, for a log line,
+    ///     not null
     public record Rejected(int status, String detail) implements Refusal {}
 }

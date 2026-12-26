@@ -94,12 +94,18 @@ public final class TaskRunner {
     private volatile boolean stopped;
 
     /// One acknowledged call while it executes.
+    ///
+    /// The call key, not the offer token, names the call in log lines: the key is what the
+    /// audit line, the server's audit and the MCP server's `_meta` carry, and the token is
+    /// a per-offer handle that means nothing outside the protocol.
     private static final class Running {
+        final String key;
         final CallControl control;
         volatile boolean cancelledByServer;
         volatile boolean pastDeadline;
 
-        Running(CallControl control) {
+        Running(String key, CallControl control) {
+            this.key = key;
             this.control = control;
         }
     }
@@ -154,7 +160,7 @@ public final class TaskRunner {
         Objects.requireNonNull(task, "task must not be null");
         Objects.requireNonNull(offeredUnder, "offeredUnder must not be null");
         active.incrementAndGet();
-        Thread.ofVirtual().name("relay-call-" + task.token()).start(() -> run(task, offeredUnder));
+        Thread.ofVirtual().name("relay-call-" + task.key()).start(() -> run(task, offeredUnder));
     }
 
     /// Returns how many more calls may start before the soft limit is reached.
@@ -184,7 +190,7 @@ public final class TaskRunner {
         Running call = running.get(token);
         if (call != null && !call.cancelledByServer) {
             call.cancelledByServer = true;
-            logger.info("The server cancelled call " + token + "; cancelling its MCP request");
+            logger.info("The server cancelled call " + call.key + "; cancelling its MCP request");
             call.control.cancel();
         }
     }
@@ -257,7 +263,8 @@ public final class TaskRunner {
                     return budgetMillis;
                 }
                 case RelayAnswer.NotOffered() -> {
-                    logger.fine("Offer " + task.token() + " is not current; not executed");
+                    logger.fine(
+                            "The offer of call " + task.key() + " is not current; not executed");
                     return null;
                 }
                 case RelayAnswer.RateLimited(Duration retryAfter) -> {
@@ -275,13 +282,14 @@ public final class TaskRunner {
                 }
                 case RelayAnswer.Unreachable(String reason) -> {
                     unanswered = true;
-                    logger.fine("Ack of " + task.token() + " unanswered (" + reason + ")");
+                    logger.fine("Ack of call " + task.key() + " unanswered (" + reason + ")");
                     if (!Backoff.sleep(backoff.next())) {
                         return null;
                     }
                 }
                 case RelayAnswer.Rejected(int status, String detail) -> {
-                    logger.warning("Ack of " + task.token() + " refused " + status + ": " + detail);
+                    logger.warning(
+                            "Ack of call " + task.key() + " refused " + status + ": " + detail);
                     return null;
                 }
             }
@@ -304,11 +312,13 @@ public final class TaskRunner {
         String server = resolution.route() == null ? "-" : resolution.route().name();
 
         Running call =
-                new Running(CallControl.withMeta(Map.of(RelayProtocol.CALL_KEY_META, task.key())));
+                new Running(
+                        task.key(),
+                        CallControl.withMeta(Map.of(RelayProtocol.CALL_KEY_META, task.key())));
         running.put(task.token(), call);
         Thread watchdog =
                 Thread.ofVirtual()
-                        .name("relay-deadline-" + task.token())
+                        .name("relay-deadline-" + task.key())
                         .start(
                                 () -> {
                                     if (sleepUntil(deadline)) {
@@ -454,7 +464,7 @@ public final class TaskRunner {
                     return new Completion(current.status(), AuditLine.Delivery.NO);
                 }
                 case RelayAnswer.UnknownCall() -> {
-                    logger.warning("The server knows no started call " + task.token());
+                    logger.warning("The server knows no started call " + task.key());
                     return new Completion(current.status(), AuditLine.Delivery.NO);
                 }
                 case RelayAnswer.CompletionTooLarge(int maxBytes) -> {
@@ -494,14 +504,20 @@ public final class TaskRunner {
                 }
                 case RelayAnswer.Unreachable(String reason) -> {
                     unanswered = true;
-                    logger.fine("Completion of " + task.token() + " unanswered (" + reason + ")");
+                    logger.fine(
+                            "Completion of call " + task.key() + " unanswered (" + reason + ")");
                     if (!Backoff.sleep(backoff.next())) {
                         return new Completion(current.status(), AuditLine.Delivery.UNKNOWN);
                     }
                 }
                 case RelayAnswer.Rejected(int status, String detail) -> {
                     logger.warning(
-                            "Completion of " + task.token() + " refused " + status + ": " + detail);
+                            "Completion of call "
+                                    + task.key()
+                                    + " refused "
+                                    + status
+                                    + ": "
+                                    + detail);
                     return new Completion(current.status(), notRecorded(unanswered));
                 }
             }

@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.hensu.core.util.LogSanitizer;
 import io.hensu.mcp.relay.RelayProtocol;
 import java.io.IOException;
 import java.net.URI;
@@ -307,11 +308,12 @@ public final class RelayClient {
         }
     }
 
+    /// The body is whatever answered – the server, or a proxy in front of it whose error
+    /// page spans many lines – so its line breaks are removed before it can reach a log
+    /// line, where they would split the entry or forge new ones.
     private static RelayAnswer.Rejected rejected(Reply reply) {
-        String body = reply.response() == null ? "" : reply.response().body();
-        if (body == null) {
-            body = "";
-        }
+        String raw = reply.response() == null ? null : reply.response().body();
+        String body = raw == null ? "" : LogSanitizer.sanitize(raw);
         return new RelayAnswer.Rejected(
                 reply.status(),
                 body.length() > DETAIL_LIMIT ? body.substring(0, DETAIL_LIMIT) + "…" : body);
